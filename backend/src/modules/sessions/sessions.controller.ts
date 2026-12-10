@@ -79,75 +79,22 @@ router.post('/:sessionId/upload', authenticateToken, verifySessionOwnership, asy
             return res.status(404).json({ error: 'Session not found' });
         }
 
-        // Check if batch already processed for idempotency
-        const existingBatch = await prisma.uploadBatch.findFirst({
-            where: { sessionId, batchIndex: uploadData.batchIndex }
-        });
-
-        if (existingBatch) {
-            return res.json({
-                message: 'Batch already processed (idempotent)',
-                batchIndex: uploadData.batchIndex,
-                eventsProcessed: uploadData.events.length,
-                sensorsProcessed: uploadData.sensorSamples.length
+        await prisma.$transaction(async tx => {
+            // Claim the batch inside the same transaction as its contents.
+            const receipt = await tx.uploadBatch.createMany({
+                data: [{ sessionId, batchIndex: uploadData.batchIndex }],
+                skipDuplicates: true
             });
-        }
+            if (receipt.count === 0) return;
 
-        // Record upload batch
-        await prisma.uploadBatch.create({
-            data: {
-                sessionId,
-                batchIndex: uploadData.batchIndex,
-                status: 'RECEIVED'
-            }
-        });
-
-        // Insert Action Events idempotently (skip duplicates on eventId)
-        for (const event of uploadData.events) {
-            try {
-                await prisma.actionEvent.upsert({
-                    where: { eventId: event.eventId },
-                    update: {},
-                    create: {
-                        eventId: event.eventId,
-                        sessionId: session.id,
-                        timestamp: event.timestamp,
-                        elapsedMs: event.elapsedMs,
-                        activity: event.activity,
-                        orientation: event.orientation,
-                        expectedAction: event.expectedAction,
-                        detectedAction: event.detectedAction,
-                        result: event.result,
-                        attemptId: event.attemptId,
-                        durationMs: event.durationMs,
-                        touchInfo: event.touchInfo
-                    }
-                });
-            } catch (e) {
-                // Ignore unique constraint violation on eventId for idempotency
-            }
-        }
-
-        // Insert Sensor Samples
-        if (uploadData.sensorSamples.length > 0) {
-            await prisma.sensorSample.createMany({
-                data: uploadData.sensorSamples.map(sample => ({
-                    sessionId: session.id,
-                    timestamp: sample.timestamp,
-                    elapsedMs: sample.elapsedMs,
-                    activity: sample.activity,
-                    accX: sample.accX,
-                    accY: sample.accY,
-                    accZ: sample.accZ,
-                    gyroX: sample.gyroX,
-                    gyroY: sample.gyroY,
-                    gyroZ: sample.gyroZ,
-                    proximity: sample.proximity,
-                    accMagnitude: sample.accMagnitude,
-                    gyroMagnitude: sample.gyroMagnitude
-                }))
+            await tx.actionEvent.createMany({
+                data: uploadData.events.map(event => ({ ...event, sessionId: session.id })),
+                skipDuplicates: true
             });
-        }
+            await tx.sensorSample.createMany({
+                data: uploadData.sensorSamples.map(sample => ({ ...sample, sessionId: session.id }))
+            });
+        });
 
         return res.json({
             message: 'Batch uploaded successfully',

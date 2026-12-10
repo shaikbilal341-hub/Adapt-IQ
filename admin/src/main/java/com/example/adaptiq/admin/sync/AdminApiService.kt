@@ -85,6 +85,15 @@ data class SessionDetailDto(
 )
 
 interface AdminApi {
+    @POST("api/v1/experiments")
+    suspend fun createExperiment(@Header("Authorization") token: String, @Body config: Map<String, @JvmSuppressWildcards Any>): Response<JsonObject>
+
+    @retrofit2.http.PATCH("api/v1/experiments/{id}/status")
+    suspend fun changeExperimentStatus(@Header("Authorization") token: String, @Path("id") id: String, @Body status: Map<String, String>): Response<Void>
+
+    @GET("api/v1/experiments")
+    suspend fun listExperiments(@Header("Authorization") token: String): Response<List<JsonObject>>
+
     @GET("health")
     suspend fun checkHealth(): Response<JsonObject>
 

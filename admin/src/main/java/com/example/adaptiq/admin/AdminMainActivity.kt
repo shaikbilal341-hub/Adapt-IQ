@@ -24,6 +24,7 @@ private enum class AdminScreen {
     PARTICIPANTS,
     SESSIONS,
     SESSION_DETAIL,
+    EXPERIMENTS,
     EXPORT
 }
 
@@ -122,6 +123,7 @@ class AdminMainActivity : ComponentActivity() {
             )
 
             AdminScreen.DASHBOARD -> AdminDashboardScreen(
+                onExperiments = { currentScreen = AdminScreen.EXPERIMENTS },
                 sessionCount = sessionsList.size,
                 onNavigateParticipants = { currentScreen = AdminScreen.PARTICIPANTS },
                 onNavigateSessions = {
@@ -155,6 +157,8 @@ class AdminMainActivity : ComponentActivity() {
                 errorMessage = detailError,
                 onBack = { currentScreen = AdminScreen.SESSIONS }
             )
+
+            AdminScreen.EXPERIMENTS -> ExperimentScreen(authManager.getToken().orEmpty()) { currentScreen = AdminScreen.DASHBOARD }
 
             AdminScreen.EXPORT -> DatasetExportScreen(
                 onBack = { currentScreen = AdminScreen.DASHBOARD }

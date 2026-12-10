@@ -27,6 +27,11 @@ model Participant {
 }
 
 model Session {
+  ageYears Int?
+  gender String?
+  participantCategory String?
+  experimentId String?
+  experiment Experiment? @relation(fields: [experimentId], references: [id])
   id               String         @id @default(uuid())
   sessionId        String         @unique @map("session_id") // e.g. SESSION_A1B2C3D4
   testId           String         @map("test_id")
@@ -47,7 +52,7 @@ model Session {
 
 model ActionEvent {
   id             String   @id @default(uuid())
-  eventId        BigInt   @unique @map("event_id") // Unique event ID for idempotency
+  eventId        BigInt   @map("event_id") // Unique event ID for idempotency
   sessionId      String   @map("session_id")
   session        Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   timestamp      BigInt   // Wall-clock epoch ms
@@ -61,6 +66,7 @@ model ActionEvent {
   durationMs     BigInt   @default(0) @map("duration_ms")
   touchInfo      String?  @default("") @map("touch_info")
 
+  @@unique([sessionId, eventId])
   @@map("action_events")
 }
 
@@ -91,6 +97,7 @@ model UploadBatch {
   status     String   @default("RECEIVED")
   receivedAt DateTime @default(now()) @map("received_at")
 
+  @@unique([sessionId, batchIndex])
   @@map("upload_batches")
 }
 
@@ -103,4 +110,23 @@ model AuditLog {
   timestamp DateTime @default(now())
 
   @@map("audit_logs")
+}
+
+model Experiment {
+  id          String   @id @default(uuid())
+  name        String
+  description String
+  instructions String
+  joinCode    String   @unique
+  category    String
+  capacity    Int
+  activities  Json
+  randomized  Boolean
+  practice    Boolean
+  startsAt    DateTime
+  endsAt      DateTime
+  deadline    DateTime
+  status      String   @default("Draft")
+  sessions    Session[]
+  @@map("experiments")
 }

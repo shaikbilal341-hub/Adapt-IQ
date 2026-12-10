@@ -97,11 +97,16 @@ class SyncWorker(appContext: Context, workerParams: WorkerParameters) : Coroutin
                 // 4. Finalize session
                 val endTimeMs = session.endTime ?: System.currentTimeMillis()
                 val endTimeStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).format(Date(endTimeMs))
-                AdaptIqHttpClient.api.finalizeSession(
+                val finalized = AdaptIqHttpClient.api.finalizeSession(
                     token = token,
                     sessionId = session.sessionId,
                     request = FinalizeSessionRequest(endTime = endTimeStr)
                 )
+
+                if (!finalized.isSuccessful) {
+                    anyFailed = true
+                    continue
+                }
 
                 // 5. Mark session SYNCED in local queue
                 queueManager.markSessionSynced(session.sessionId)

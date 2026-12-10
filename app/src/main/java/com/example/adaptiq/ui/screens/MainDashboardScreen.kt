@@ -160,34 +160,19 @@ private fun DashboardActionCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isPrimary) AccentTeal else TextPrimary
-                    )
-                    if (isPrimary) {
-                        Surface(
-                            shape = BadgeShape,
-                            color = AccentTeal.copy(alpha = 0.2f)
-                        ) {
-                            Text(
-                                text = "ACTIVE",
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AccentTeal
-                            )
-                        }
-                    }
+                Text(
+                    text = title,
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isPrimary) AccentTeal else TextPrimary
+                )
+                if (isPrimary) {
+                    AdaptIQStatusBadge(text = "ACTIVE", status = "SUCCESS")
                 }
-
                 Text(
                     text = subtitle,
+                    modifier = Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     lineHeight = 18.sp

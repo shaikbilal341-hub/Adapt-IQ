@@ -558,7 +558,7 @@ fun Runner3DGameView(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     AdaptIQPrimaryButton(
-                        text = "Complete Activity & Return to Dashboard",
+                        text = if (isPractice) "Return to Game Selection" else "Record Runner & Return to Selection",
                         onClick = onActivityCompleted,
                         modifier = Modifier.fillMaxWidth()
                     )

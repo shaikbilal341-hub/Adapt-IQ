@@ -48,6 +48,7 @@ fun AdaptIQScreenContainer(
             .fillMaxSize()
             .background(BackgroundDark)
             .background(BackgroundGlowBrush)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         content()
     }
@@ -73,11 +74,14 @@ fun AdaptIQScreenContainer(
         val colModifier = if (scrollable) {
             Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
                 .padding(contentPadding)
                 .verticalScroll(rememberScrollState())
         } else {
             Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(contentPadding)
         }
         Column(
@@ -293,29 +297,25 @@ fun AdaptIQSectionHeader(
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
+        Text(
+            text = title,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
-            badgeText?.let {
-                AdaptIQStatusBadge(text = it, status = "INFO")
-            }
-        }
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+            color = TextPrimary
+        )
         subtitle?.let {
             Text(
                 text = it,
+                modifier = Modifier.fillMaxWidth(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary
             )
+        }
+        badgeText?.let {
+            AdaptIQStatusBadge(text = it, status = "INFO")
         }
     }
 }
@@ -349,7 +349,9 @@ fun AdaptIQStatusBadge(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             color = textColor,
-            letterSpacing = 0.5.sp
+            letterSpacing = 0.5.sp,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

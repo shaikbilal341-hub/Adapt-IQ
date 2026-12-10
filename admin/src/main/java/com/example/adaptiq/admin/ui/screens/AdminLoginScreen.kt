@@ -48,7 +48,10 @@ fun AdminLoginScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(24.dp),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 24.dp)
+                .widthIn(max = 560.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -95,11 +98,12 @@ fun AdminLoginScreen(
 
                     // Quick URL Presets (Debug only)
                     if (!BuildConfig.IS_RELEASE) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             FilterChip(
+                                modifier = Modifier.fillMaxWidth(),
                                 selected = serverUrl == BuildConfig.DEFAULT_DEVICE_URL,
                                 onClick = {
                                     serverUrl = BuildConfig.DEFAULT_DEVICE_URL
@@ -108,9 +112,10 @@ fun AdminLoginScreen(
                                     connectionStatusMessage = null
                                     errorMessage = null
                                 },
-                                label = { Text("Physical (LAN)", style = MaterialTheme.typography.labelSmall) }
+                                label = { Text("Physical (LAN)", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                             )
                             FilterChip(
+                                modifier = Modifier.fillMaxWidth(),
                                 selected = serverUrl == BuildConfig.DEFAULT_EMULATOR_URL,
                                 onClick = {
                                     serverUrl = BuildConfig.DEFAULT_EMULATOR_URL
@@ -119,9 +124,10 @@ fun AdminLoginScreen(
                                     connectionStatusMessage = null
                                     errorMessage = null
                                 },
-                                label = { Text("Emulator", style = MaterialTheme.typography.labelSmall) }
+                                label = { Text("Emulator", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                             )
                             FilterChip(
+                                modifier = Modifier.fillMaxWidth(),
                                 selected = serverUrl == "http://localhost:4000/",
                                 onClick = {
                                     serverUrl = "http://localhost:4000/"
@@ -130,16 +136,16 @@ fun AdminLoginScreen(
                                     connectionStatusMessage = null
                                     errorMessage = null
                                 },
-                                label = { Text("USB Proxy", style = MaterialTheme.typography.labelSmall) }
+                                label = { Text("USB Proxy", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                             )
                         }
                     }
 
                     // Test Connection Button & Status
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.Start
                     ) {
                         OutlinedButton(
                             onClick = {
@@ -187,7 +193,7 @@ fun AdminLoginScreen(
                                 color = if (isConnectionSuccess) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }

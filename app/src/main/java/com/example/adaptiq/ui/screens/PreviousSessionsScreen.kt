@@ -91,18 +91,17 @@ private fun SessionHistoryCard(
     onUpload: () -> Unit
 ) {
     AdaptIQSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = record.participantId,
+                modifier = Modifier.fillMaxWidth(),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = AccentTeal
             )
-
             AdaptIQStatusBadge(
                 text = record.status.uppercase(),
                 status = record.status

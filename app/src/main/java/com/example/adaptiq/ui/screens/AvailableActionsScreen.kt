@@ -91,14 +91,9 @@ fun AvailableActionsScreen(
             AdaptIQSurfaceCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = SurfaceElevatedVariant,
@@ -110,25 +105,28 @@ fun AvailableActionsScreen(
                             }
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Background Cloud Sync",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Upload queued local recordings via WorkManager",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary
-                            )
-                        }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Background Cloud Sync",
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "Upload queued local recordings via WorkManager",
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                        AdaptIQStatusBadge(
+                            text = "$pendingSyncCount Pending",
+                            status = if (pendingSyncCount > 0) "WARNING" else "SUCCESS"
+                        )
                     }
-
-                    AdaptIQStatusBadge(
-                        text = "$pendingSyncCount Pending",
-                        status = if (pendingSyncCount > 0) "WARNING" else "SUCCESS"
-                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))

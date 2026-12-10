@@ -57,25 +57,23 @@ fun ConductSessionScreen(
 
             // Session Metadata Card
             AdaptIQSurfaceCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Participant: $testId",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = AccentTeal
-                        )
-                        Text(
-                            text = "Session: $sessionId",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary
-                        )
-                    }
-
+                    Text(
+                        text = "Participant: $testId",
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AccentTeal
+                    )
+                    Text(
+                        text = "Session: $sessionId",
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
                     Surface(
                         shape = BadgeShape,
                         color = SurfaceElevatedVariant,
@@ -86,7 +84,9 @@ fun ConductSessionScreen(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = TextPrimary
+                            color = TextPrimary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -97,18 +97,19 @@ fun ConductSessionScreen(
                 modifier = Modifier.fillMaxWidth(),
                 containerColor = SurfaceElevatedVariant
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "Study Battery Progress",
+                        modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.labelLarge,
                         color = TextPrimary
                     )
                     Text(
                         text = "$completedCount of $totalCount Completed",
+                        modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = if (allCompleted) StatusSuccess else AccentTeal
@@ -216,14 +217,9 @@ private fun ActivityCardItem(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = SurfaceElevatedVariant,
@@ -240,9 +236,13 @@ private fun ActivityCardItem(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = title,
+                        modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
@@ -253,6 +253,7 @@ private fun ActivityCardItem(
                             ActivityStatus.IN_PROGRESS -> "Session in progress"
                             ActivityStatus.NOT_STARTED -> "Ready to begin evaluation"
                         },
+                        modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.bodySmall,
                         color = when (status) {
                             ActivityStatus.COMPLETED -> StatusSuccess
@@ -260,13 +261,11 @@ private fun ActivityCardItem(
                             ActivityStatus.NOT_STARTED -> TextMuted
                         }
                     )
+                    AdaptIQStatusBadge(
+                        text = badgeText,
+                        status = badgeStatus
+                    )
                 }
-            }
-
-            AdaptIQStatusBadge(
-                text = badgeText,
-                status = badgeStatus
-            )
         }
     }
 }

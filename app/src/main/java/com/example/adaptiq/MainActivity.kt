@@ -99,6 +99,8 @@ class MainActivity : ComponentActivity() {
     private var navigationStatus by mutableStateOf(ActivityStatus.NOT_STARTED)
     private var multiTouchStatus by mutableStateOf(ActivityStatus.NOT_STARTED)
     private var gamingStatus by mutableStateOf(ActivityStatus.NOT_STARTED)
+    private var runnerGameCompleted by mutableStateOf(false)
+    private var drivingGameCompleted by mutableStateOf(false)
 
     private var lastCsvPath by mutableStateOf<String?>(null)
     private var targetGameMode by mutableStateOf(GamingMode.SELECTION)
@@ -413,8 +415,10 @@ class MainActivity : ComponentActivity() {
                 onGameModeSelected = { selectedMode ->
                     updateCurrentActivity("gaming", selectedMode)
                 },
-                onActivityCompleted = {
-                    onCompleteActivity("gaming", ActivityStatus.COMPLETED, "Gaming Interaction Completed")
+                runnerCompleted = runnerGameCompleted,
+                drivingCompleted = drivingGameCompleted,
+                onActivityCompleted = { completedGameMode ->
+                    recordGamingGameCompletion(completedGameMode)
                 },
                 onBack = { currentScreen = Screen.CONDUCT_SESSION }
             )
@@ -489,6 +493,7 @@ class MainActivity : ComponentActivity() {
                 isSessionActive = true
 
                 resetActivityStatuses()
+                loadGamingCompletionForCurrentSession()
 
                 SyncQueueManager.getInstance(this).registerSessionStart(
                     sessionId = sessionId,
@@ -532,6 +537,7 @@ class MainActivity : ComponentActivity() {
         isSessionActive = true
 
         resetActivityStatuses()
+        loadGamingCompletionForCurrentSession()
 
         SyncQueueManager.getInstance(this).registerSessionStart(
             sessionId = sessionId,
@@ -566,7 +572,57 @@ class MainActivity : ComponentActivity() {
         navigationStatus = ActivityStatus.NOT_STARTED
         multiTouchStatus = ActivityStatus.NOT_STARTED
         gamingStatus = ActivityStatus.NOT_STARTED
+        runnerGameCompleted = false
+        drivingGameCompleted = false
     }
+
+    private fun loadGamingCompletionForCurrentSession() {
+        if (sessionId.isBlank()) return
+        val preferences = getSharedPreferences(GAMING_COMPLETION_PREFS, MODE_PRIVATE)
+        runnerGameCompleted = preferences.getBoolean(gamingCompletionKey(sessionId, "runner"), false)
+        drivingGameCompleted = preferences.getBoolean(gamingCompletionKey(sessionId, "driving"), false)
+        gamingStatus = if (runnerGameCompleted && drivingGameCompleted) {
+            ActivityStatus.COMPLETED
+        } else if (runnerGameCompleted || drivingGameCompleted) {
+            ActivityStatus.IN_PROGRESS
+        } else {
+            ActivityStatus.NOT_STARTED
+        }
+    }
+
+    private fun recordGamingGameCompletion(gameMode: String) {
+        if (sessionId.isBlank() || !isSessionActive) {
+            showToast("No active research session. Start a session before recording game completion.")
+            return
+        }
+        val normalizedMode = gameMode.lowercase(Locale.US)
+        if (normalizedMode != "runner" && normalizedMode != "driving") {
+            showToast("Unknown game type; completion was not recorded.")
+            return
+        }
+
+        val wasGamingActivityCompleted = runnerGameCompleted && drivingGameCompleted
+        val key = gamingCompletionKey(sessionId, normalizedMode)
+        val preferences = getSharedPreferences(GAMING_COMPLETION_PREFS, MODE_PRIVATE)
+        preferences.edit().putBoolean(key, true).apply()
+
+        if (normalizedMode == "runner") runnerGameCompleted = true
+        if (normalizedMode == "driving") drivingGameCompleted = true
+
+        if (runnerGameCompleted && drivingGameCompleted) {
+            if (!wasGamingActivityCompleted) {
+                onCompleteActivity("gaming", ActivityStatus.COMPLETED, "Runner and Driving games completed. Activity 13 is complete.")
+            } else {
+                showToast("Both games are already recorded as completed for this session.")
+            }
+        } else {
+            gamingStatus = ActivityStatus.IN_PROGRESS
+            val remaining = if (!runnerGameCompleted) "Runner" else "Driving"
+            showToast("$normalizedMode game recorded. Complete $remaining to finish Activity 13.")
+        }
+    }
+
+    private fun gamingCompletionKey(session: String, mode: String): String = "${session}_$mode"
 
     private fun markActivityInProgress(activityName: String) {
         when (activityName) {
@@ -846,4 +902,9 @@ class MainActivity : ComponentActivity() {
     private fun showToast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
+
+    companion object {
+        private const val GAMING_COMPLETION_PREFS = "adaptiq_gaming_completion"
+    }
+
 }

@@ -77,7 +77,9 @@ fun GamingActivityScreen(
         gameMode: String
     ) -> Unit,
     onGameModeSelected: (gameMode: String) -> Unit = {},
-    onActivityCompleted: () -> Unit,
+    runnerCompleted: Boolean = false,
+    drivingCompleted: Boolean = false,
+    onActivityCompleted: (gameMode: String) -> Unit,
     onBack: () -> Unit
 ) {
     var gameMode by remember { mutableStateOf(initialGameMode) }
@@ -222,7 +224,13 @@ fun GamingActivityScreen(
                     )
                 }
             },
-            onActivityCompleted = onActivityCompleted,
+            onActivityCompleted = {
+                if (!isPractice) onActivityCompleted("runner")
+                gameMode = GamingMode.SELECTION
+                isGameRunning = false
+                isGamePaused = false
+                trialResults = null
+            },
             onBack = {
                 handleExitMiniGame("runner")
             }
@@ -266,7 +274,13 @@ fun GamingActivityScreen(
                     )
                 }
             },
-            onActivityCompleted = onActivityCompleted,
+            onActivityCompleted = {
+                if (!isPractice) onActivityCompleted("driving")
+                gameMode = GamingMode.SELECTION
+                isGameRunning = false
+                isGamePaused = false
+                trialResults = null
+            },
             onBack = {
                 handleExitMiniGame("driving")
             }
@@ -325,28 +339,21 @@ fun GamingActivityScreen(
                             Text("🏃", fontSize = 26.sp)
                         }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Temple Explorer 3D",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                            Surface(
-                                shape = BadgeShape,
-                                color = AccentTeal.copy(alpha = 0.15f)
-                            ) {
-                                Text(
-                                    text = "3D RUNNER",
-                                    color = AccentTeal,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Temple Explorer 3D",
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        AdaptIQStatusBadge(
+                            text = if (runnerCompleted) "COMPLETED" else "3D RUNNER",
+                            status = if (runnerCompleted) "SUCCESS" else "INFO"
+                        )
                         Text(
                             text = "Temple Run–style 3D endless runner. Navigate 3 stone-paved lanes through ancient ruins. Swipe to leap fallen tree logs, slide under ruined stone arches, and dodge giant carved idol monoliths.",
                             style = MaterialTheme.typography.bodySmall,
@@ -386,28 +393,21 @@ fun GamingActivityScreen(
                             Text("🏎️", fontSize = 26.sp)
                         }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Dr. Driving Research Lab",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                            Surface(
-                                shape = BadgeShape,
-                                color = AccentBlue.copy(alpha = 0.15f)
-                            ) {
-                                Text(
-                                    text = "LANDSCAPE",
-                                    color = AccentBlue,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Dr. Driving Research Lab",
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        AdaptIQStatusBadge(
+                            text = if (drivingCompleted) "COMPLETED" else "LANDSCAPE",
+                            status = if (drivingCompleted) "SUCCESS" else "INFO"
+                        )
                         Text(
                             text = "Highway driving simulation in horizontal landscape orientation with oncoming traffic, lane changes, interactive steering wheel, and dual floor pedals.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1578,7 +1578,7 @@ private fun PortraitRunnerGameView(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     AdaptIQPrimaryButton(
-                        text = "Complete Activity & Return to Dashboard",
+                        text = if (isPractice) "Return to Game Selection" else "Record Game & Return to Selection",
                         onClick = onActivityCompleted,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -2777,7 +2777,9 @@ private fun LandscapeDrivingGameView(
             AdaptIQSurfaceCard(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .width(440.dp),
+                    .fillMaxWidth()
+                    .widthIn(max = 440.dp)
+                    .padding(horizontal = 16.dp),
                 shape = RoundedCornerShape(18.dp),
                 containerColor = SurfaceElevatedVariant,
                 borderColor = AccentBlue
@@ -2828,7 +2830,9 @@ private fun LandscapeDrivingGameView(
             AdaptIQSurfaceCard(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .width(380.dp),
+                    .fillMaxWidth()
+                    .widthIn(max = 380.dp)
+                    .padding(horizontal = 16.dp),
                 shape = RoundedCornerShape(18.dp),
                 containerColor = SurfaceElevatedVariant,
                 borderColor = BorderSubtle
@@ -2865,7 +2869,9 @@ private fun LandscapeDrivingGameView(
             AdaptIQSurfaceCard(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .width(480.dp),
+                    .fillMaxWidth()
+                    .widthIn(max = 480.dp)
+                    .padding(horizontal = 16.dp),
                 shape = RoundedCornerShape(18.dp),
                 containerColor = SurfaceElevatedVariant,
                 borderColor = StatusSuccess
@@ -2917,7 +2923,7 @@ private fun LandscapeDrivingGameView(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     AdaptIQPrimaryButton(
-                        text = "Complete Activity & Return to Dashboard",
+                        text = if (isPractice) "Return to Game Selection" else "Record Game & Return to Selection",
                         onClick = onActivityCompleted,
                         modifier = Modifier.fillMaxWidth()
                     )

@@ -59,7 +59,10 @@ data class ParticipantSessionStartRequest(
     @SerializedName("participantType") val participantType: String,
     @SerializedName("condition") val condition: String,
     @SerializedName("ageGroup") val ageGroup: String,
-    @SerializedName("deviceModel") val deviceModel: String
+    @SerializedName("deviceModel") val deviceModel: String,
+    val ageYears: Int? = null,
+    val gender: String? = null,
+    val joinCode: String? = null
 )
 
 data class ParticipantSessionStartResponse(

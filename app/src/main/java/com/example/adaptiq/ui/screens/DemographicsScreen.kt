@@ -27,11 +27,12 @@ import com.example.adaptiq.ui.theme.*
  */
 @Composable
 fun DemographicsScreen(
-    onSubmitDemographics: (ageYears: Int, gender: String, participantType: String) -> Unit,
+    onSubmitDemographics: (ageYears: Int, gender: String, participantType: String, joinCode: String) -> Unit,
     onBack: () -> Unit
 ) {
     val genders = listOf("Female", "Male", "Non-binary", "Prefer not to say")
 
+    var joinCode by remember { mutableStateOf("") }
     var ageInput by remember { mutableStateOf("") }
     var selectedGender by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -122,6 +123,9 @@ fun DemographicsScreen(
                 }
             }
 
+            OutlinedTextField(value = joinCode, onValueChange = { joinCode = it },
+                label = { Text("Experiment code (if invited)") }, singleLine = true)
+
             // Error Message
             errorMessage?.let { err ->
                 Surface(
@@ -160,7 +164,7 @@ fun DemographicsScreen(
                             return@AdaptIQPrimaryButton
                         }
                         val participantType = if (ageInt < 18) "CHILD" else "ADULT"
-                        onSubmitDemographics(ageInt, selectedGender, participantType)
+                        onSubmitDemographics(ageInt, selectedGender, participantType, joinCode.trim())
                     },
                     modifier = Modifier.fillMaxWidth()
                 )

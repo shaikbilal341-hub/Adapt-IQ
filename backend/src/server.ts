@@ -6,6 +6,7 @@ import bcrypt from 'bcrypt';
 import prisma from './config/database';
 import authRouter from './modules/auth/auth.controller';
 import sessionsRouter from './modules/sessions/sessions.controller';
+import experimentsRouter from './modules/experiments/experiments.controller';
 import { validateAndGetJwtSecret } from './middleware/auth.middleware';
 import { corsOptions } from './config/cors';
 
@@ -68,6 +69,7 @@ app.get('/health/ready', async (req: Request, res: Response) => {
 // API Routes
 app.use('/api/v1/auth', authRouter);
 app.use('/api/v1/sessions', sessionsRouter);
+app.use('/api/v1/experiments', experimentsRouter);
 
 // Global Error Handler
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {

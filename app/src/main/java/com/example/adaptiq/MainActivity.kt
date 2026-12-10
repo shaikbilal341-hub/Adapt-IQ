@@ -243,11 +243,11 @@ class MainActivity : ComponentActivity() {
 
             // 5. Demographics Screen (Age in Years, Gender, Zero Age Group)
             Screen.DEMOGRAPHICS -> DemographicsScreen(
-                onSubmitDemographics = { ageYears, gender, participantType ->
+                onSubmitDemographics = { ageYears, gender, participantType, joinCode ->
                     currentAgeYears = ageYears
                     currentGender = gender
                     coroutineScope.launch {
-                        startBackendPseudonymousSession(ageYears, gender, participantType)
+                        startBackendPseudonymousSession(ageYears, gender, participantType, joinCode)
                     }
                 },
                 onBack = { currentScreen = Screen.HOME }
@@ -473,7 +473,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun startBackendPseudonymousSession(ageYears: Int, gender: String, participantType: String) {
+    private suspend fun startBackendPseudonymousSession(ageYears: Int, gender: String, participantType: String, joinCode: String) {
         try {
             val response = withContext(Dispatchers.IO) {
                 AdaptIqHttpClient.api.startParticipantSession(
@@ -481,7 +481,7 @@ class MainActivity : ComponentActivity() {
                         participantType = participantType,
                         condition = "SITTING",
                         ageGroup = "",
-                        deviceModel = "Normalized Android Device"
+                        deviceModel = android.os.Build.MODEL, ageYears = ageYears, gender = gender, joinCode = joinCode
                     )
                 )
             }
@@ -517,12 +517,14 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 withContext(Dispatchers.Main) {
+                    if (joinCode.isNotBlank()) { showToast("Could not join experiment (HTTP ${response.code()})."); return@withContext }
                     showToast("Failed to start session on backend. Running offline mode.")
                     startFallbackLocalSession()
                 }
             }
         } catch (e: Exception) {
             withContext(Dispatchers.Main) {
+                if (joinCode.isNotBlank()) { showToast("Connect to the server to join this experiment."); return@withContext }
                 showToast("Network unavailable. Running offline-first local mode.")
                 startFallbackLocalSession()
             }

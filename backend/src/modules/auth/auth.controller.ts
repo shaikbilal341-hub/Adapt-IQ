@@ -16,30 +16,36 @@ router.post('/participant/session/start', async (req: Request, res: Response) =>
         const testId = `PARTICIPANT_${crypto.randomUUID()}`;
         const sessionId = `SESSION_${crypto.randomUUID()}`;
 
-        // Upsert participant record
-        let participant = await prisma.participant.findUnique({
-            where: { pseudonymId: testId }
-        });
-
-        if (!participant) {
-            participant = await prisma.participant.create({
-                data: { pseudonymId: testId }
-            });
+        const { joinCode, ageYears, gender, deviceModel } = req.body;
+        if (joinCode && (!Number.isInteger(ageYears) || ageYears < 1 || ageYears > 120)) {
+            return res.status(400).json({ error: 'A valid age is required to join.' });
         }
-
-        // Create pending session in database
-        await prisma.session.create({
-            data: {
-                sessionId,
-                testId,
-                participantId: participant.id,
-                startTime: new Date(),
-                orientation: 'portrait',
-                deviceModel: 'Normalized Device',
-                availableSensors: JSON.stringify({ participantType: participantType || 'UNKNOWN', condition: condition || 'SITTING', ageGroup: ageGroup || '' }),
-                status: 'PENDING'
+        const category = Number.isInteger(ageYears) ? (ageYears < 18 ? 'CHILD' : 'ADULT') : participantType;
+        const created = await prisma.$transaction(async tx => {
+            let experimentId: string | undefined;
+            if (joinCode) {
+                if (typeof joinCode !== 'string') return false;
+                const code = joinCode.trim().toLowerCase();
+                await tx.$queryRaw`SELECT id FROM experiments WHERE "joinCode" = ${code} FOR UPDATE`;
+                const experiment = await tx.experiment.findUnique({ where: { joinCode: code } });
+                const now = new Date();
+                if (!experiment || experiment.status !== 'Active' || now < experiment.startsAt ||
+                    now > experiment.deadline || now > experiment.endsAt ||
+                    (experiment.category !== 'BOTH' && experiment.category !== category)) return false;
+                const enrolled = await tx.session.count({ where: { experimentId: experiment.id } });
+                if (enrolled >= experiment.capacity) return false;
+                experimentId = experiment.id;
             }
+            const participant = await tx.participant.create({ data: { pseudonymId: testId } });
+            await tx.session.create({ data: {
+                sessionId, testId, experimentId, participantId: participant.id, startTime: new Date(),
+                deviceModel: typeof deviceModel === 'string' ? deviceModel : null,
+                participantCategory: category, ageYears, gender,
+                availableSensors: JSON.stringify({ condition, ageGroup }), status: 'PENDING'
+            } });
+            return true;
         });
+        if (!created) return res.status(409).json({ error: 'Experiment unavailable or participant ineligible.' });
 
         const token = generateSessionToken(sessionId, testId);
         return res.status(201).json({

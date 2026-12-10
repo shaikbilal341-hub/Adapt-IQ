@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun AdminDashboardScreen(
     sessionCount: Int,
+    onExperiments: () -> Unit,
     onNavigateParticipants: () -> Unit,
     onNavigateSessions: () -> Unit,
     onNavigateExport: () -> Unit,
@@ -54,6 +55,8 @@ fun AdminDashboardScreen(
         }
 
         Spacer(modifier = Modifier.height(4.dp))
+
+        Button(onClick = onExperiments) { Text("Manage experiments") }
 
         Button(onClick = onNavigateSessions, modifier = Modifier.fillMaxWidth()) {
             Text("View Uploaded Sessions & Sensor Data", fontWeight = FontWeight.Bold)

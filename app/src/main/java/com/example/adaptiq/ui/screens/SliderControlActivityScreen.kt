@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.adaptiq.ui.components.*
 import com.example.adaptiq.ui.theme.*
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -30,28 +29,71 @@ fun SliderControlActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val totalTrials = 3
+    val totalTrials = LocalResearchProtocol.current.trials ?: 3
     val targetValues = listOf(50f, 80f, 25f)
     var currentTrial by remember { mutableIntStateOf(1) }
     var isPractice by remember { mutableStateOf(true) }
+    val transitionScope = key(currentTrial, isPractice) { rememberCoroutineScope() }
+    var advancing by remember(currentTrial, isPractice) { mutableStateOf(false) }
+    val protocol = LocalResearchProtocol.current
+    LaunchedEffect(currentTrial, isPractice) { if (!isPractice) protocol.onTrialChanged(currentTrial) }
     var isCompleted by remember { mutableStateOf(false) }
     var sliderValue by remember { mutableFloatStateOf(0f) }
     var trialStartTime by remember { mutableLongStateOf(0L) }
     var feedbackText by remember { mutableStateOf("") }
 
-    val currentTarget = targetValues.getOrElse(currentTrial - 1) { 50f }
+    val currentTarget = targetValues[(currentTrial - 1) % targetValues.size]
 
     LaunchedEffect(currentTrial, isPractice) {
         if (!isPractice) {
-            trialStartTime = System.currentTimeMillis()
+            trialStartTime = android.os.SystemClock.elapsedRealtime()
             sliderValue = 0f
         }
     }
 
-    AdaptIQScreenContainer(scrollable = false) {
+    if (!isPractice && isCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
+    fun releaseSlider() {
+        if (advancing) return
+        val duration = if (trialStartTime > 0) android.os.SystemClock.elapsedRealtime() - trialStartTime else 0L
+        val error = abs(sliderValue - currentTarget)
+        val success = error <= 3f
+
+        feedbackText = if (success) "✓ Target matched!" else "Close! Error: ${error.toInt()}"
+
+        if (!isPractice) {
+            onLogEvent(
+                "slider_target=${currentTarget.toInt()}",
+                "slider_value=${sliderValue.toInt()}",
+                if (success) "successful" else "incorrect",
+                currentTrial,
+                duration,
+                "error=${error.toInt()}"
+            )
+        }
+
+        if (!success) return
+        advancing = true
+
+        transitionScope.launch {
+            if (currentTrial < totalTrials) delay(220)
+            if (currentTrial < totalTrials) {
+                currentTrial++
+                sliderValue = 0f
+                feedbackText = ""
+            } else {
+                isCompleted = true
+            }
+        }
+    }
+
+    AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 9 of 13: Slider Control",
-            subtitle = "Move the slider to match the target value indicated."
+            title = "Slider Control",
+            subtitle = "Release the slider within 3 points of the target to advance."
         )
 
         PracticeHeader(
@@ -110,7 +152,9 @@ fun SliderControlActivityScreen(
                         value = sliderValue,
                         onValueChange = { sliderValue = it },
                         valueRange = 0f..100f,
-                        steps = 100,
+                        onValueChangeFinished = ::releaseSlider,
+                        enabled = !advancing,
+                        steps = 99,
                         modifier = Modifier.fillMaxWidth(),
                         colors = SliderDefaults.colors(
                             thumbColor = AccentTeal,
@@ -119,38 +163,6 @@ fun SliderControlActivityScreen(
                         )
                     )
 
-                    AdaptIQPrimaryButton(
-                        text = "Confirm Value",
-                        onClick = {
-                            val duration = if (trialStartTime > 0) System.currentTimeMillis() - trialStartTime else 0L
-                            val error = abs(sliderValue - currentTarget)
-                            val success = error <= 3f
-
-                            feedbackText = if (success) "✓ Target matched!" else "Close! Error: ${error.toInt()}"
-
-                            if (!isPractice) {
-                                onLogEvent(
-                                    "slider_target=${currentTarget.toInt()}",
-                                    "slider_value=${sliderValue.toInt()}",
-                                    if (success) "successful" else "incorrect",
-                                    currentTrial,
-                                    duration,
-                                    "error=${error.toInt()}"
-                                )
-                            }
-
-                            MainScope().launch {
-                                delay(800)
-                                if (currentTrial < totalTrials) {
-                                    currentTrial++
-                                    sliderValue = 0f
-                                    feedbackText = ""
-                                } else {
-                                    isCompleted = true
-                                }
-                            }
-                        }
-                    )
                 }
             }
 
@@ -187,12 +199,9 @@ fun SliderControlActivityScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Next Activity",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

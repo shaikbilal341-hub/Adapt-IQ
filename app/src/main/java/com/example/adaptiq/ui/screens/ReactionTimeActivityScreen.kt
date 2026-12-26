@@ -34,37 +34,48 @@ fun ReactionTimeActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val totalTrials = 5
+    val totalTrials = LocalResearchProtocol.current.trials ?: 5
     var currentTrial by remember { mutableIntStateOf(1) }
     var isPractice by remember { mutableStateOf(true) }
+    val protocol = LocalResearchProtocol.current
+    LaunchedEffect(currentTrial, isPractice) { if (!isPractice) protocol.onTrialChanged(currentTrial) }
     var isCompleted by remember { mutableStateOf(false) }
 
     // States: WAITING_DELAY, READY_TO_TAP, TAP_RECORDED
     var trialState by remember { mutableStateOf("IDLE") }
+    var waitStarted by remember { mutableLongStateOf(0L) }
+    var earlyTaps by remember { mutableIntStateOf(0) }
     var signalStartTime by remember { mutableLongStateOf(0L) }
     var reactionTimeMs by remember { mutableLongStateOf(0L) }
     var feedbackText by remember { mutableStateOf("") }
-    val coroutineScope = rememberCoroutineScope()
+    val coroutineScope = key(isPractice) { rememberCoroutineScope() }
 
     suspend fun startTrial() {
+        waitStarted = android.os.SystemClock.elapsedRealtime()
+        earlyTaps = 0
         trialState = "WAITING_DELAY"
         feedbackText = "Wait for green signal..."
         val randomDelay = Random.nextLong(1200L, 3000L)
         delay(randomDelay)
         trialState = "READY_TO_TAP"
-        signalStartTime = System.currentTimeMillis()
+        signalStartTime = android.os.SystemClock.elapsedRealtime()
         feedbackText = "TAP NOW!"
     }
 
     LaunchedEffect(currentTrial, isPractice) {
-        if (!isPractice && !isCompleted) {
+        if (!isCompleted) {
             startTrial()
         }
     }
 
-    AdaptIQScreenContainer(scrollable = false) {
+    if (!isPractice && isCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
+    AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 3 of 13: Reaction Time",
+            title = "Reaction Time",
             subtitle = "Tap the box as quickly as possible when it turns green."
         )
 
@@ -75,7 +86,6 @@ fun ReactionTimeActivityScreen(
                 currentTrial = 1
                 isCompleted = false
                 feedbackText = ""
-                coroutineScope.launch { startTrial() }
             }
         )
 
@@ -121,31 +131,31 @@ fun ReactionTimeActivityScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .height(280.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(boxColor)
                     .border(2.dp, boxBorder, RoundedCornerShape(20.dp))
                     .clickable(enabled = trialState == "WAITING_DELAY" || trialState == "READY_TO_TAP") {
                         if (trialState == "WAITING_DELAY") {
+                            earlyTaps++
                             feedbackText = "Too early! Wait for green."
                             if (!isPractice) {
-                                onLogEvent("tap", "premature_tap", "incorrect", currentTrial, 0L, "status=premature")
+                                onLogEvent("tap", "premature_tap", "incorrect", currentTrial, android.os.SystemClock.elapsedRealtime() - waitStarted, "early_tap=$earlyTaps")
                             }
                         } else if (trialState == "READY_TO_TAP") {
-                            val rt = System.currentTimeMillis() - signalStartTime
+                            val rt = android.os.SystemClock.elapsedRealtime() - signalStartTime
                             reactionTimeMs = rt
                             trialState = "TAP_RECORDED"
                             feedbackText = "Reaction Time: ${rt}ms"
 
                             if (!isPractice) {
-                                onLogEvent("tap", "reaction_tap", "successful", currentTrial, rt, "reaction_ms=$rt")
+                                onLogEvent("tap", "reaction_tap", "successful", currentTrial, rt, "reaction_ms=$rt,wait_ms=${signalStartTime - waitStarted},early_taps=$earlyTaps")
                             }
 
                             coroutineScope.launch {
-                                delay(900)
+                                if (currentTrial < totalTrials) delay(220)
                                 if (currentTrial < totalTrials) {
                                     currentTrial++
-                                    startTrial()
                                 } else {
                                     isCompleted = true
                                 }
@@ -156,7 +166,7 @@ fun ReactionTimeActivityScreen(
             ) {
                 Text(
                     text = feedbackText,
-                    color = TextPrimary,
+                    color = if (trialState == "READY_TO_TAP") TextDark else TextPrimary,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
@@ -175,19 +185,16 @@ fun ReactionTimeActivityScreen(
                         color = StatusSuccess
                     )
                     Text(
-                        text = "All $totalTrials reaction trials recorded successfully.",
+                        text = "You completed all $totalTrials practice reactions.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Next Activity",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

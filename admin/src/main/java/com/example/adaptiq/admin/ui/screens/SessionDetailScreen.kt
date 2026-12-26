@@ -24,6 +24,9 @@ fun SessionDetailScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
+            Text("Back to Sessions")
+        }
         Text(
             text = "Session Detail Inspector",
             style = MaterialTheme.typography.headlineMedium,
@@ -31,7 +34,7 @@ fun SessionDetailScreen(
         )
 
         if (isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) {
                 CircularProgressIndicator()
             }
         } else if (errorMessage != null) {
@@ -46,8 +49,8 @@ fun SessionDetailScreen(
                     Text("Test ID: ${sessionDetail.testId}")
                     Text("Orientation: ${sessionDetail.orientation}")
                     Text("Status: ${sessionDetail.status}")
-                    Text("Action Events Recorded: ${sessionDetail.events.size}")
-                    Text("Sensor Samples Recorded: ${sessionDetail.sensorSamples.size}")
+                    Text("Events in preview: ${sessionDetail.events.size}")
+                    Text("Sensor samples in preview: ${sessionDetail.sensorSamples.size}")
                 }
             }
 
@@ -69,8 +72,6 @@ fun SessionDetailScreen(
             }
         }
 
-        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-            Text("Back to Sessions")
-        }
+
     }
 }

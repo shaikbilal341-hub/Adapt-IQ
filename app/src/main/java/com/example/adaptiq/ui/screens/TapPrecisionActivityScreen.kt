@@ -2,12 +2,19 @@ package com.example.adaptiq.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,31 +38,36 @@ fun TapPrecisionActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val totalTrials = 5
+    val totalTrials = LocalResearchProtocol.current.trials ?: 5
     var currentTrial by remember { mutableIntStateOf(1) }
     var isPractice by remember { mutableStateOf(true) }
+    val protocol = LocalResearchProtocol.current
+    LaunchedEffect(currentTrial, isPractice) { if (!isPractice) protocol.onTrialChanged(currentTrial) }
     var isCompleted by remember { mutableStateOf(false) }
     var trialStartTime by remember { mutableLongStateOf(0L) }
     var feedbackText by remember { mutableStateOf<String?>(null) }
 
     // Target configuration (deterministic random positions/sizes for validity)
     val targetSizes = listOf(64.dp, 48.dp, 36.dp, 56.dp, 40.dp)
-    val currentSize = targetSizes.getOrElse(currentTrial - 1) { 48.dp }
+    val currentSize = targetSizes[(currentTrial - 1) % targetSizes.size]
 
     val xOffsets = listOf(0.2f, 0.7f, 0.4f, 0.8f, 0.3f)
     val yOffsets = listOf(0.3f, 0.6f, 0.8f, 0.4f, 0.5f)
-    val currentX = xOffsets.getOrElse(currentTrial - 1) { 0.5f }
-    val currentY = yOffsets.getOrElse(currentTrial - 1) { 0.5f }
+    val currentX = xOffsets[(currentTrial - 1) % xOffsets.size]
+    val currentY = yOffsets[(currentTrial - 1) % yOffsets.size]
 
     LaunchedEffect(currentTrial, isPractice) {
-        if (!isPractice) {
-            trialStartTime = System.currentTimeMillis()
-        }
+        trialStartTime = android.os.SystemClock.elapsedRealtime()
     }
 
-    AdaptIQScreenContainer(scrollable = false) {
+    if (!isPractice && isCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
+    AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 2 of 13: Tap Precision",
+            title = "Tap Precision",
             subtitle = "Tap the circular targets as they appear on the screen."
         )
 
@@ -98,44 +110,49 @@ fun TapPrecisionActivityScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .height(244.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(SurfaceElevatedVariant)
                     .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
             ) {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(12.dp),
+                    contentAlignment = Alignment.TopStart
                 ) {
+                    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    val xFraction = if (rtl) 1f - currentX else currentX
+                    fun register(hit: Boolean, detail: String) {
+                        val duration = (android.os.SystemClock.elapsedRealtime() - trialStartTime).coerceAtLeast(0L)
+                        feedbackText = if (hit) "Target hit · ${duration} ms" else "Missed · try the same circle again"
+                        if (!isPractice) onLogEvent("tap", if (hit) "tap" else "miss", if (hit) "successful" else "incorrect",
+                            currentTrial, duration, "size_dp=${currentSize.value},x_ratio=$xFraction,y_ratio=$currentY,$detail")
+                        if (hit) {
+                            if (currentTrial < totalTrials) currentTrial++ else isCompleted = true
+                        }
+                    }
+                    Box(Modifier.fillMaxSize().semantics { contentDescription = "Tap area" }
+                        .pointerInput(currentTrial, isPractice, rtl) {
+                            detectTapGestures { pos ->
+                                val diameter = currentSize.toPx()
+                                val center = Offset((size.width - diameter) * xFraction + diameter / 2,
+                                    (size.height - diameter) * currentY + diameter / 2)
+                                val distance = (pos - center).getDistance()
+                                register(distance <= diameter / 2, "input=touch,tap_x_norm=${pos.x / size.width}," +
+                                    "tap_y_norm=${pos.y / size.height},error_radii=${2 * distance / diameter}")
+                            }
+                        })
                     Box(
                         modifier = Modifier
-                            .size(currentSize)
+                            .offset(x = (maxWidth - currentSize) * currentX, y = (maxHeight - currentSize) * currentY)
+                            .size(currentSize).semantics {
+                                contentDescription = "Tap target"
+                                onClick { register(true, "input=semantic"); true }
+                            }
                             .clip(CircleShape)
                             .background(AccentTeal)
-                            .border(2.dp, Color.White.copy(alpha = 0.8f), CircleShape)
-                            .clickable {
-                                val duration = if (trialStartTime > 0) System.currentTimeMillis() - trialStartTime else 0L
-                                feedbackText = "✓ Target Hit! (${duration}ms)"
-
-                                if (!isPractice) {
-                                    onLogEvent(
-                                        "tap",
-                                        "tap",
-                                        "successful",
-                                        currentTrial,
-                                        duration,
-                                        "size=${currentSize.value},x_ratio=$currentX,y_ratio=$currentY"
-                                    )
-                                }
-
-                                if (currentTrial < totalTrials) {
-                                    currentTrial++
-                                } else {
-                                    isCompleted = true
-                                }
-                            },
+                            .border(2.dp, Color.White.copy(alpha = 0.8f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -150,12 +167,12 @@ fun TapPrecisionActivityScreen(
 
             feedbackText?.let {
                 AdaptIQSurfaceCard(
-                    borderColor = StatusSuccess.copy(alpha = 0.5f),
+                    borderColor = (if (it.startsWith("Missed")) StatusWarning else StatusSuccess).copy(alpha = 0.5f),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     Text(
                         text = it,
-                        color = StatusSuccess,
+                        color = if (it.startsWith("Missed")) StatusWarning else StatusSuccess,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.fillMaxWidth(),
                         textAlign = TextAlign.Center
@@ -174,19 +191,16 @@ fun TapPrecisionActivityScreen(
                         color = StatusSuccess
                     )
                     Text(
-                        text = "All $totalTrials precision trials recorded successfully.",
+                        text = "You hit all $totalTrials practice targets.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Next Activity",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

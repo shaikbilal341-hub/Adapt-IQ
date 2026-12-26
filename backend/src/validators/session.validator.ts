@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+const integer64 = z.union([z.number().int().safe(),z.string().regex(/^-?[0-9]{1,19}$/)])
+    .pipe(z.coerce.bigint().min(-9223372036854775808n).max(9223372036854775807n));
+
 export const sessionRegisterSchema = z.object({
     sessionId: z.string().min(1),
     testId: z.string().min(1),
@@ -10,40 +13,48 @@ export const sessionRegisterSchema = z.object({
 });
 
 export const sessionFinalizeSchema = z.object({
-    endTime: z.string().datetime()
+    endTime: z.string().datetime(),
+    eventCount: z.number().int().nonnegative().optional(),
+    sensorCount: z.number().int().nonnegative().optional()
 });
 
 export const actionEventSchema = z.object({
-    eventId: z.number().or(z.string()).transform(val => BigInt(val)),
-    timestamp: z.number().or(z.string()).transform(val => BigInt(val)),
-    elapsedMs: z.number().or(z.string()).transform(val => BigInt(val)),
+    protocolTrial: z.number().int().positive().optional(),
+    difficulty: z.string().max(80).optional(),
+    gameVersion: z.string().max(80).optional(),
+    eventId: integer64,
+    timestamp: integer64,
+    elapsedMs: integer64,
     activity: z.string().min(1),
     orientation: z.string().default('portrait'),
     expectedAction: z.string(),
     detectedAction: z.string(),
     result: z.string(),
     attemptId: z.number().int().default(1),
-    durationMs: z.number().or(z.string()).transform(val => BigInt(val)).default(0),
+    durationMs: integer64.default(0),
     touchInfo: z.string().optional().default('')
 });
 
 export const sensorSampleSchema = z.object({
-    timestamp: z.number().or(z.string()).transform(val => BigInt(val)),
-    elapsedMs: z.number().or(z.string()).transform(val => BigInt(val)),
+    protocolTrial: z.number().int().positive().optional(),
+    difficulty: z.string().max(80).optional(),
+    gameVersion: z.string().max(80).optional(),
+    timestamp: integer64,
+    elapsedMs: integer64,
     activity: z.string().min(1),
-    accX: z.number(),
-    accY: z.number(),
-    accZ: z.number(),
-    gyroX: z.number(),
-    gyroY: z.number(),
-    gyroZ: z.number(),
-    proximity: z.number(),
-    accMagnitude: z.number(),
-    gyroMagnitude: z.number()
+    accX: z.number().nullish().transform(value => value ?? null),
+    accY: z.number().nullish().transform(value => value ?? null),
+    accZ: z.number().nullish().transform(value => value ?? null),
+    gyroX: z.number().nullish().transform(value => value ?? null),
+    gyroY: z.number().nullish().transform(value => value ?? null),
+    gyroZ: z.number().nullish().transform(value => value ?? null),
+    proximity: z.number().nullish().transform(value => value ?? null),
+    accMagnitude: z.number().nullish().transform(value => value ?? null),
+    gyroMagnitude: z.number().nullish().transform(value => value ?? null)
 });
 
 export const sessionUploadSchema = z.object({
     batchIndex: z.number().int().nonnegative(),
-    events: z.array(actionEventSchema).optional().default([]),
-    sensorSamples: z.array(sensorSampleSchema).optional().default([])
+    events: z.array(actionEventSchema).max(500).optional().default([]),
+    sensorSamples: z.array(sensorSampleSchema).max(1000).optional().default([])
 });

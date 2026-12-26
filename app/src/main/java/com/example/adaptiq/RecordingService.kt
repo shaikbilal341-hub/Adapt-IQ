@@ -1,6 +1,5 @@
 package com.example.adaptiq
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
@@ -9,80 +8,19 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import com.example.adaptiq.sync.SyncQueueManager
+import com.example.adaptiq.sync.SyncWorker
 import java.io.BufferedWriter
 import java.io.File
-import java.io.FileWriter
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
+import java.io.RandomAccessFile
 import kotlin.math.sqrt
 
 class RecordingService : Service(), SensorEventListener {
-
-    private lateinit var sensorManager: SensorManager
-
-    // =========================================================
-    // SENSOR VALUES
-    // =========================================================
-
-    private var accX = 0f
-    private var accY = 0f
-    private var accZ = 0f
-
-    private var gyroX = 0f
-    private var gyroY = 0f
-    private var gyroZ = 0f
-
-    private var proximity = 0f
-
-    // =========================================================
-    // RECORDING
-    // =========================================================
-
-    private var recordingThread: Thread? = null
-
-    @Volatile
-    private var isRecording = false
-
-    private var csvFile: File? = null
-
-    private var csvWriter: BufferedWriter? = null
-
-    private var recordingStartTime = 0L
-
-    private val eventSequence = AtomicLong(0L)
-
-    // =========================================================
-    // SESSION METADATA
-    // =========================================================
-
-    private var sessionId = "SESSION_0001"
-
-    private var testId = "TEST_001"
-
-    private var ageYears = 18
-
-    private var gender = "Prefer not to say"
-
-    private var sessionName = "Adapt-IQ Research Session"
-
-    private var activity = "typing"
-
-    private var gameMode = "standard"
-
-    @Volatile
-    private var eventLabel = "SESSION_STARTED"
-
-    private var orientation = "portrait"
-
-    // =========================================================
-    // CONSTANTS
-    // =========================================================
-
     companion object {
 
         const val ACTION_START = "com.example.adaptiq.START_RECORDING"
@@ -97,6 +35,12 @@ class RecordingService : Service(), SensorEventListener {
         // EXTRAS
         // -----------------------------------------------------
 
+        const val EXTRA_COMPLETE = "complete"
+        const val EXTRA_EXPERIMENT_ID = "experiment_id"
+        const val EXTRA_EXPERIMENT_VERSION = "experiment_version"
+        const val EXTRA_PROTOCOL_TRIAL = "protocol_trial"
+        const val EXTRA_DIFFICULTY = "difficulty"
+        const val EXTRA_GAME_VERSION = "game_version"
         const val EXTRA_SESSION_ID = "session_id"
 
         const val EXTRA_TEST_ID = "test_id"
@@ -151,354 +95,236 @@ class RecordingService : Service(), SensorEventListener {
          */
         const val EASY_ANALYSIS_HEADER = "Age_Years,Gender,Session_Name,Participant_ID,Session_ID,Activity_Name,Game_Mode,Trial_ID,Event_ID,Timestamp_UTC,Elapsed_Time_ms,Expected_Action,Detected_Action,Outcome,Response_Latency_ms,Touch_Info,acc_x,acc_y,acc_z,gyro_x,gyro_y,gyro_z,proximity,acc_magnitude,gyro_magnitude"
 
+        const val RECORDING_HEADER = EASY_ANALYSIS_HEADER + ",Schema_Version,Experiment_ID,Experiment_Version,Protocol_Trial,Difficulty,Game_Version,Orientation"
+
         /**
          * Legacy 22-column CSV Header for backward compatibility
          */
         const val LEGACY_CSV_HEADER = "timestamp,elapsed_ms,session_id,test_id,event_id,activity,orientation,expected_action,detected_action,result,attempt_id,duration_ms,touch_info,acc_x,acc_y,acc_z,gyro_x,gyro_y,gyro_z,proximity,acc_magnitude,gyro_magnitude"
     }
 
-    override fun onCreate() {
-        super.onCreate()
+    private lateinit var sensorManager: SensorManager
+    private lateinit var thread: HandlerThread
+    private lateinit var io: Handler
+    private var writer: BufferedWriter? = null
+    private var file: File? = null
+    private var session = ""
+    private var participant = ""
+    private var age = 0
+    private var gender = ""
+    private var name = ""
+    private var activity = ""
+    private var mode = "standard"
+    private var orientation = "portrait"
+    private var experiment = ""
+    private var version = 0
+    private var trial = 1
+    private var difficulty = ""
+    private var gameVersion = ""
+    private var segmentStart = 0L
+    private var priorElapsed = 0L
+    private var sequence = 0L
+    private var nextSample = 0L
+    private var acc: FloatArray? = null
+    private var gyro: FloatArray? = null
+    private var accTimestamp = 0L
+    private var gyroTimestamp = 0L
+    private var proximity: Float? = null
 
-        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
-
-        createNotificationChannel()
+    private val sampler = object : Runnable {
+        override fun run() {
+            if (writer == null) return
+            val now = SystemClock.elapsedRealtimeNanos()
+            val a = acc?.takeIf { now - accTimestamp <= 1_000_000_000L }
+            val g = gyro?.takeIf { now - gyroTimestamp <= 1_000_000_000L }
+            fun magnitude(v: FloatArray?) = v?.let { sqrt(it[0]*it[0] + it[1]*it[1] + it[2]*it[2]) }
+            val values = listOf(a?.get(0), a?.get(1), a?.get(2), g?.get(0), g?.get(1), g?.get(2),
+                proximity, magnitude(a), magnitude(g)).map { it?.takeIf(Float::isFinite)?.toString() ?: "NA" }
+            writeRow(0, "none", "sensor_sample", "none", -1, "", values)
+            nextSample += 100
+            nextSample = maxOf(nextSample, SystemClock.uptimeMillis() + 1)
+            io.postAtTime(this, nextSample)
+        }
     }
 
-    private fun createNotificationChannel() {
-        val channelName = "Adapt-IQ Research Recording"
-        val channel = NotificationChannel(CHANNEL_ID, channelName, NotificationManager.IMPORTANCE_LOW)
-        val manager = getSystemService(NotificationManager::class.java)
-        manager?.createNotificationChannel(channel)
+    override fun onCreate() {
+        super.onCreate()
+        sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
+        thread = HandlerThread("AdaptIQ recording").also { it.start() }
+        io = Handler(thread.looper)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Research recording", NotificationManager.IMPORTANCE_LOW))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-
-        when (intent?.action) {
-
-            ACTION_START -> {
-
-                sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: "SESSION_0001"
-
-                testId = intent.getStringExtra(EXTRA_TEST_ID) ?: "TEST_001"
-
-                ageYears = intent.getIntExtra(EXTRA_AGE_YEARS, 18)
-
-                gender = intent.getStringExtra(EXTRA_GENDER) ?: "Prefer not to say"
-
-                sessionName = intent.getStringExtra(EXTRA_SESSION_NAME) ?: "Adapt-IQ Research Session"
-
-                activity = intent.getStringExtra(EXTRA_ACTIVITY) ?: "typing"
-
-                gameMode = intent.getStringExtra(EXTRA_GAME_MODE) ?: "standard"
-
-                eventLabel = intent.getStringExtra(EXTRA_EVENT_LABEL) ?: "SESSION_STARTED"
-
-                orientation = intent.getStringExtra(EXTRA_ORIENTATION) ?: "portrait"
-
-                eventSequence.set(0L)
-
-                startRecording()
-            }
-
-            ACTION_UPDATE_EVENT -> {
-
-                activity = intent.getStringExtra(EXTRA_ACTIVITY) ?: activity
-
-                gameMode = intent.getStringExtra(EXTRA_GAME_MODE) ?: gameMode
-
-                eventLabel = intent.getStringExtra(EXTRA_EVENT_LABEL) ?: eventLabel
-
-                orientation = intent.getStringExtra(EXTRA_ORIENTATION) ?: orientation
-
-                updateNotification()
-            }
-
-            ACTION_LOG_EVENT -> {
-
-                if (isRecording) {
-
-                    val eventId = intent.getLongExtra(EXTRA_EVENT_ID, eventSequence.incrementAndGet())
-
-                    val expAction = intent.getStringExtra(EXTRA_EXPECTED_ACTION) ?: "none"
-
-                    val detAction = intent.getStringExtra(EXTRA_DETECTED_ACTION) ?: "none"
-
-                    val res = intent.getStringExtra(EXTRA_RESULT) ?: "successful"
-
-                    val attempt = intent.getIntExtra(EXTRA_ATTEMPT_ID, 1)
-
-                    val dur = intent.getLongExtra(EXTRA_DURATION, -1L)
-
-                    val touch = intent.getStringExtra(EXTRA_TOUCH_INFO) ?: ""
-
-                    val act = intent.getStringExtra(EXTRA_ACTIVITY) ?: activity
-                    activity = act
-
-                    val gMode = intent.getStringExtra(EXTRA_GAME_MODE) ?: gameMode
-                    gameMode = gMode
-
-                    val elapsed = SystemClock.elapsedRealtime() - recordingStartTime
-
-                    writeActionEventRow(
-                        eventId = eventId,
-                        elapsedMs = elapsed,
-                        activity = act,
-                        expectedAction = expAction,
-                        detectedAction = detAction,
-                        result = res,
-                        attemptId = attempt,
-                        durationMs = dur,
-                        touchInfo = touch
-                    )
+        if (intent == null) { stopSelfResult(startId); return START_NOT_STICKY }
+        if (intent.action == ACTION_START) {
+            val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("Research recording active").setContentText("AdaptIQ is recording this research activity")
+                .setSmallIcon(android.R.drawable.ic_menu_compass).setOngoing(true).build()
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        io.post {
+            try {
+                when (intent.action) {
+                    ACTION_START -> startSegment(intent)
+                    ACTION_UPDATE_EVENT -> updateLabels(intent)
+                    ACTION_LOG_EVENT -> if (writer != null) {
+                        updateLabels(intent)
+                        writeRow(intent.getIntExtra(EXTRA_ATTEMPT_ID, 1),
+                            intent.getStringExtra(EXTRA_EXPECTED_ACTION).orEmpty(),
+                            intent.getStringExtra(EXTRA_DETECTED_ACTION).orEmpty(),
+                            intent.getStringExtra(EXTRA_RESULT).orEmpty(),
+                            intent.getLongExtra(EXTRA_DURATION, -1), intent.getStringExtra(EXTRA_TOUCH_INFO).orEmpty(),
+                            List(9) { "NA" })
+                    }
+                    ACTION_STOP -> {
+                        closeSegment()
+                        if (intent.getBooleanExtra(EXTRA_COMPLETE, false)) {
+                            val id = intent.getStringExtra(EXTRA_SESSION_ID) ?: session
+                            val csv = recordingFile(id)
+                            if (csv.isFile) {
+                                SyncQueueManager.getInstance(this).seal(id, csv, sensorInventory())
+                                SyncWorker.schedule(this)
+                            }
+                        }
+                        stopSelfResult(startId)
+                    }
                 }
-            }
-
-            ACTION_STOP -> {
-
-                stopRecording()
-
-                stopForeground(STOP_FOREGROUND_REMOVE)
-
-                stopSelf()
+            } catch (e: Exception) {
+                failRecording()
+                stopSelfResult(startId)
             }
         }
-
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
-    private fun startRecording() {
-
-        if (isRecording) {
-            return
-        }
-
+    private fun recordingFile(id: String): File {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
         val directory = getExternalFilesDir("datasets") ?: File(filesDir, "datasets")
-
-        if (!directory.exists()) {
-            directory.mkdirs()
-        }
-
-        val time = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-
-        val safeSession = sessionId.replace(Regex("[^A-Za-z0-9_-]"), "_")
-
-        csvFile = File(directory, "${safeSession}_AdaptIQ_$time.csv")
-
-        csvWriter = BufferedWriter(FileWriter(csvFile, false))
-
-        // Write Easy Analysis Header (25 columns)
-        csvWriter?.write(EASY_ANALYSIS_HEADER)
-
-        csvWriter?.newLine()
-
-        csvWriter?.flush()
-
-        // Sensor registration
-        sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-        }
-
-        sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-        }
-
-        sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
-        }
-
-        isRecording = true
-
-        recordingStartTime = SystemClock.elapsedRealtime()
-
-        startForeground(NOTIFICATION_ID, createNotification())
-
-        // Background continuous sensor recording thread (~10 Hz)
-        recordingThread = Thread {
-            while (isRecording) {
-                val elapsed = SystemClock.elapsedRealtime() - recordingStartTime
-                writePeriodicSensorRow(elapsed)
-                try {
-                    Thread.sleep(100)
-                } catch (_: InterruptedException) {
-                    break
-                }
-            }
-        }
-
-        recordingThread?.start()
+        check(directory.isDirectory || directory.mkdirs())
+        return File(directory, "${id}_AdaptIQ.csv")
     }
 
-    private fun stopRecording() {
-
-        if (!isRecording) {
+    private fun startSegment(intent: Intent) {
+        val id = requireNotNull(intent.getStringExtra(EXTRA_SESSION_ID))
+        val testId = requireNotNull(intent.getStringExtra(EXTRA_TEST_ID))
+        if (writer != null) {
+            require(session == id && participant == testId)
+            updateLabels(intent)
             return
         }
-
-        isRecording = false
-
-        recordingThread?.interrupt()
-
-        try {
-            recordingThread?.join(1000)
-        } catch (_: InterruptedException) {
+        session = id
+        participant = testId
+        age = intent.getIntExtra(EXTRA_AGE_YEARS, 0)
+        require(age in 1..120)
+        gender = intent.getStringExtra(EXTRA_GENDER).orEmpty()
+        name = intent.getStringExtra(EXTRA_SESSION_NAME).orEmpty()
+        experiment = intent.getStringExtra(EXTRA_EXPERIMENT_ID).orEmpty()
+        version = intent.getIntExtra(EXTRA_EXPERIMENT_VERSION, 0)
+        updateLabels(intent)
+        val target = recordingFile(id)
+        file = target
+        priorElapsed = 0
+        sequence = 0
+        val exists = target.exists() && target.length() > 0
+        if (exists) restoreTail(target)
+        writer = target.outputStreamAppend().bufferedWriter()
+        if (!exists) {
+            writer!!.appendLine(RECORDING_HEADER)
+            writer!!.flush()
         }
-
-        recordingThread = null
-
-        sensorManager.unregisterListener(this)
-
-        try {
-            csvWriter?.flush()
-            csvWriter?.close()
-        } catch (_: Exception) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_CSV, target.absolutePath).apply()
+        acc = null
+        gyro = null
+        proximity = null
+        for (type in listOf(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_PROXIMITY)) {
+            sensorManager.getDefaultSensor(type)?.let { sensorManager.registerListener(this, it, 100_000, io) }
         }
-
-        csvWriter = null
-
-        csvFile?.let { file ->
-            if (file.exists()) {
-                getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_LAST_CSV, file.absolutePath)
-                    .apply()
-            }
-        }
-
-        csvFile = null
+        segmentStart = SystemClock.elapsedRealtime()
+        nextSample = SystemClock.uptimeMillis()
+        io.post(sampler)
     }
 
-    override fun onSensorChanged(event: SensorEvent?) {
-        if (event == null) return
+    private fun File.outputStreamAppend() = java.io.FileOutputStream(this, true)
 
+    private fun restoreTail(target: File) {
+        RandomAccessFile(target, "r").use { input ->
+            var position = input.length() - 1
+            input.seek(position)
+            require(input.read() == 10) { "Recording ends with a partial row" }
+            while (position > 0) {
+                input.seek(position - 1)
+                if (input.read() == 10) break
+                position--
+            }
+            input.seek(position)
+            val line = requireNotNull(input.readLine())
+            if (line == RECORDING_HEADER) return
+            val fields = SyncQueueManager.parseCsvLine(line)
+            require(fields.size == 32 && fields[3] == participant && fields[4] == session)
+            sequence = fields[8].toLong()
+            priorElapsed = fields[10].toLong()
+        }
+    }
+
+    private fun updateLabels(i: Intent) {
+        activity = i.getStringExtra(EXTRA_ACTIVITY) ?: activity
+        mode = i.getStringExtra(EXTRA_GAME_MODE) ?: mode
+        orientation = i.getStringExtra(EXTRA_ORIENTATION) ?: orientation
+        trial = i.getIntExtra(EXTRA_PROTOCOL_TRIAL, trial)
+        difficulty = i.getStringExtra(EXTRA_DIFFICULTY) ?: difficulty
+        gameVersion = i.getStringExtra(EXTRA_GAME_VERSION) ?: gameVersion
+    }
+
+    private fun sensorInventory() = listOf("accelerometer" to Sensor.TYPE_ACCELEROMETER,
+        "gyroscope" to Sensor.TYPE_GYROSCOPE, "proximity" to Sensor.TYPE_PROXIMITY)
+        .joinToString(",") { (label, type) -> "$label=${if (sensorManager.getDefaultSensor(type) == null) "unsupported" else "available"}" }
+
+    private fun writeRow(attempt: Int, expected: String, detected: String, outcome: String,
+                         latency: Long, touch: String, sensors: List<String>) {
+        val out = writer ?: return
+        val elapsed = priorElapsed + SystemClock.elapsedRealtime() - segmentStart
+        val fields = listOf(age, gender, name, participant, session, activity, mode, attempt, ++sequence,
+            System.currentTimeMillis(), elapsed, expected, detected, outcome, if (latency < 0) "NA" else latency,
+            touch) + sensors + listOf(2, experiment, version, trial, difficulty, gameVersion, orientation)
+        try {
+            out.appendLine(fields.joinToString(",") { value ->
+                val text = value.toString().replace('\r', ' ').replace('\n', ' ')
+                if (text.any { it == ',' || it == '"' }) "\"" + text.replace("\"", "\"\"") + "\"" else text
+            })
+            out.flush()
+        } catch (e: java.io.IOException) {
+            failRecording()
+            stopSelf()
+        }
+    }
+
+    private fun failRecording() {
+        runCatching { closeSegment() }
+        if (session.isNotBlank()) SyncQueueManager.getInstance(this).updateSessionStatus(session, "RECORDING_ERROR")
+    }
+
+    private fun closeSegment() {
+        io.removeCallbacks(sampler)
+        sensorManager.unregisterListener(this)
+        val previous = writer
+        writer = null
+        previous?.close()
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor.type) {
-            Sensor.TYPE_ACCELEROMETER -> {
-                accX = event.values[0]
-                accY = event.values[1]
-                accZ = event.values[2]
-            }
-            Sensor.TYPE_GYROSCOPE -> {
-                gyroX = event.values[0]
-                gyroY = event.values[1]
-                gyroZ = event.values[2]
-            }
-            Sensor.TYPE_PROXIMITY -> {
-                proximity = event.values[0]
-            }
+            Sensor.TYPE_ACCELEROMETER -> { acc = event.values.copyOf(3); accTimestamp = event.timestamp }
+            Sensor.TYPE_GYROSCOPE -> { gyro = event.values.copyOf(3); gyroTimestamp = event.timestamp }
+            Sensor.TYPE_PROXIMITY -> proximity = event.values[0]
         }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-
-    private fun writePeriodicSensorRow(elapsedMs: Long) {
-        val writer = csvWriter ?: return
-
-        val timestamp = System.currentTimeMillis()
-        val accMag = sqrt((accX * accX) + (accY * accY) + (accZ * accZ))
-        val gyroMag = sqrt((gyroX * gyroX) + (gyroY * gyroY) + (gyroZ * gyroZ))
-        val eventId = eventSequence.incrementAndGet()
-
-        val row = String.format(
-            Locale.US,
-            "%d,%s,%s,%s,%s,%s,%s,0,%d,%d,%d,none,sensor_sample,none,NA,\"\",%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f",
-            ageYears,
-            csv(gender),
-            csv(sessionName),
-            csv(testId),
-            csv(sessionId),
-            csv(activity),
-            csv(gameMode),
-            eventId,
-            timestamp,
-            elapsedMs,
-            accX, accY, accZ,
-            gyroX, gyroY, gyroZ,
-            proximity,
-            accMag, gyroMag
-        )
-
-        synchronized(writer) {
-            try {
-                writer.write(row)
-                writer.newLine()
-                writer.flush()
-            } catch (_: Exception) {
-            }
-        }
+    override fun onDestroy() {
+        io.post { try { closeSegment() } finally { thread.quitSafely() } }
+        super.onDestroy()
     }
-
-    private fun writeActionEventRow(
-        eventId: Long,
-        elapsedMs: Long,
-        activity: String,
-        expectedAction: String,
-        detectedAction: String,
-        result: String,
-        attemptId: Int,
-        durationMs: Long,
-        touchInfo: String
-    ) {
-        val writer = csvWriter ?: return
-
-        val timestamp = System.currentTimeMillis()
-        val latencyStr = if (durationMs < 0L) "NA" else durationMs.toString()
-
-        val row = String.format(
-            Locale.US,
-            "%d,%s,%s,%s,%s,%s,%s,%d,%d,%d,%d,%s,%s,%s,%s,%s,NA,NA,NA,NA,NA,NA,NA,NA,NA",
-            ageYears,
-            csv(gender),
-            csv(sessionName),
-            csv(testId),
-            csv(sessionId),
-            csv(activity),
-            csv(gameMode),
-            attemptId,
-            eventId,
-            timestamp,
-            elapsedMs,
-            csv(expectedAction),
-            csv(detectedAction),
-            csv(result),
-            latencyStr,
-            csv(touchInfo)
-        )
-
-        synchronized(writer) {
-            try {
-                writer.write(row)
-                writer.newLine()
-                writer.flush()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    private fun csv(value: String): String {
-        val escaped = value.replace("\"", "\"\"")
-        return if (escaped.contains(",") || escaped.contains("\"") || escaped.contains("\n")) {
-            "\"$escaped\""
-        } else {
-            escaped
-        }
-    }
-
-    private fun createNotification(): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Adapt-IQ Research Session Active")
-            .setContentText("Collecting anonymous interaction data for $activity")
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
-    }
-
-    private fun updateNotification() {
-        val manager = getSystemService(NotificationManager::class.java)
-        val notification = createNotification()
-        manager?.notify(NOTIFICATION_ID, notification)
-    }
-
-    override fun onBind(intent: Intent?): IBinder? {
-        return null
-    }
+    override fun onBind(intent: Intent?) : IBinder? = null
 }

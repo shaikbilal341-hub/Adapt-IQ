@@ -2,37 +2,18 @@ package com.example.adaptiq.data
 
 import android.content.Context
 
-/**
- * Manages durable local storage for participant research consent.
- * Ensures consent is persisted across Activity recreation, process restart,
- * and session completions.
- */
+/** Previous installations stored one unscoped flag; new enrollments require fresh consent. */
 object ConsentManager {
-    private const val PREFS_NAME = "adaptiq_consent_prefs"
-    private const val KEY_CONSENT_ACCEPTED = "consent_accepted"
-    private const val KEY_CONSENT_TIMESTAMP = "consent_timestamp"
-
-    fun isConsentAccepted(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        // Also check legacy recording prefs for seamless upgrade
-        if (prefs.getBoolean(KEY_CONSENT_ACCEPTED, false)) {
-            return true
-        }
-        val legacyPrefs = context.getSharedPreferences("adaptiq_recording", Context.MODE_PRIVATE)
-        return legacyPrefs.getBoolean(KEY_CONSENT_ACCEPTED, false)
-    }
-
-    fun setConsentAccepted(context: Context, accepted: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_CONSENT_ACCEPTED, accepted)
-            .putLong(KEY_CONSENT_TIMESTAMP, System.currentTimeMillis())
-            .apply()
-
-        // Sync with legacy prefs to ensure any component checking the old key remains consistent
+    private const val PREFS = "participant_consent_v2"
+    fun isConsentAccepted(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getBoolean("accepted", false)
+    fun hasGuardianConsent(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getBoolean("guardian", false)
+    fun setConsentAccepted(context: Context, accepted: Boolean, guardian: Boolean = false) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("accepted", accepted).putBoolean("guardian", accepted && guardian)
+            .putLong("timestamp", System.currentTimeMillis()).apply()
         context.getSharedPreferences("adaptiq_recording", Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_CONSENT_ACCEPTED, accepted)
-            .apply()
+            .edit().putBoolean("consent_accepted", accepted).apply()
     }
 }

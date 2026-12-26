@@ -93,7 +93,13 @@ fun getProductionUrl(): String {
     }
 }
 
+val renderScreens = providers.gradleProperty("renderScreens").orNull == "true"
+
 android {
+    if (renderScreens) {
+        testOptions.unitTests.isIncludeAndroidResources = true
+        sourceSets["test"].kotlin.srcDir("src/renderTest/java")
+    }
     namespace = "com.example.adaptiq.admin"
     compileSdk = 35
 
@@ -101,8 +107,11 @@ android {
         applicationId = "com.example.adaptiq.admin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "1.2"
+        val isolated = providers.gradleProperty("isolatedPilot").orNull == "true"
+        if (isolated) applicationIdSuffix = ".pilot12"
+        manifestPlaceholders["launcherLabel"] = if (isolated) "AdaptIQ Admin 1.2" else "AdaptIQ Admin"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -114,12 +123,23 @@ android {
         buildConfigField("String", "PROD_URL", "\"$prodUrl\"")
     }
 
+    signingConfigs {
+        create("release") {
+            val keyPath = providers.gradleProperty("releaseKeystorePath").orElse(providers.environmentVariable("RELEASE_KEYSTORE_PATH"))
+            storeFile = keyPath.orNull?.let { rootProject.file(it) }
+            storePassword = providers.gradleProperty("releaseKeyStorePassword").orElse(providers.environmentVariable("RELEASE_KEYSTORE_PASSWORD")).orNull
+            keyAlias = providers.gradleProperty("releaseKeyAlias").orElse(providers.environmentVariable("RELEASE_KEY_ALIAS")).orNull
+            keyPassword = providers.gradleProperty("releaseKeyPassword").orElse(providers.environmentVariable("RELEASE_KEY_PASSWORD")).orNull
+        }
+    }
+
     buildTypes {
         debug {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             buildConfigField("Boolean", "IS_RELEASE", "false")
         }
         release {
+            signingConfig = signingConfigs.getByName("release")
             manifestPlaceholders["usesCleartextTraffic"] = "false"
             buildConfigField("Boolean", "IS_RELEASE", "true")
             optimization {
@@ -151,6 +171,7 @@ dependencies {
     implementation(libs.squareup.okhttp.logging)
     implementation(libs.androidx.security.crypto)
     testImplementation(libs.junit)
+    if (renderScreens) testImplementation("org.robolectric:robolectric:4.16")
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

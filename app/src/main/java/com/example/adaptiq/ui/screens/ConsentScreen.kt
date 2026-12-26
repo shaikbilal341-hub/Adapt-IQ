@@ -25,7 +25,7 @@ import com.example.adaptiq.ui.theme.*
  */
 @Composable
 fun ConsentScreen(
-    onAgree: () -> Unit,
+    onAgree: (guardianConsent: Boolean) -> Unit,
     onBack: () -> Unit
 ) {
     var isAdult by remember { mutableStateOf(true) }
@@ -45,8 +45,8 @@ fun ConsentScreen(
         ) {
             AdaptIQSectionHeader(
                 title = "Research Consent & Protocol",
-                subtitle = "Protocol Approved: Adapt-IQ Cognitive-Motor Adaptive UI Study",
-                badgeText = "ETHICS VERIFIED"
+                subtitle = "Read this before joining a research session.",
+                badgeText = "CONSENT"
             )
 
             // Protocol Summary Card
@@ -59,7 +59,7 @@ fun ConsentScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Adapt-IQ is an academic research platform studying touchscreen interaction dynamics, precision motor coordination, latency reflexes, and steering stability across 13 standardized smartphone activities.",
+                    text = "Adapt-IQ is an academic research platform studying touchscreen interaction dynamics, precision motor coordination, latency reflexes, and steering stability during the activities in your invitation.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     lineHeight = 20.sp
@@ -70,14 +70,14 @@ fun ConsentScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "2. Privacy, Anonymity & Zero PII",
+                    text = "2. How your data is linked",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = AccentTeal
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "All data is strictly pseudonymous. No personal identifiers (names, phone numbers, email addresses, hardware serials, or GPS) are collected. Typed text during typing evaluations is never stored or transmitted.",
+                    text = "A study code links your age, optional gender, phone model, installation ID, motion readings and task responses. Enter only the supplied sentence in the typing task.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     lineHeight = 20.sp
@@ -95,7 +95,7 @@ fun ConsentScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Participation is entirely voluntary. You may pause, resume, or exit the session at any time. Evaluation data is recorded locally on device and synchronized securely.",
+                    text = "Participation is voluntary. Back stops the task. Recordings stay on this phone and completed sessions upload to the research server. Contact the researcher with your study ID to request withdrawal or deletion.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     lineHeight = 20.sp
@@ -266,7 +266,7 @@ fun ConsentScreen(
             ) {
                 AdaptIQPrimaryButton(
                     text = if (isAdult) "Confirm Adult Consent & Continue" else "Confirm Assent & Guardian Permission",
-                    onClick = onAgree,
+                    onClick = { onAgree(!isAdult) },
                     enabled = canProceed,
                     modifier = Modifier.fillMaxWidth()
                 )

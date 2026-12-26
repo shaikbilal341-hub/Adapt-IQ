@@ -14,3 +14,13 @@
 .cxx
 local.properties
 /scratch/
+
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.apk
+*.dump
+**/build/
+.kotlin/

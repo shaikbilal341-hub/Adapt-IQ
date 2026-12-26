@@ -1,5 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
+import prisma from '../config/database';
 
 const INSECURE_JWT_SECRETS = new Set([
     'adapt-iq-secure-research-secret-key',
@@ -55,7 +58,7 @@ export const authenticateToken = (req: AuthenticatedRequest, res: Response, next
         const secret = validateAndGetJwtSecret();
         jwt.verify(token, secret, (err: any, user: any) => {
             if (err) {
-                return res.status(403).json({ error: 'Invalid or expired session credential' });
+                return res.status(401).json({ error: 'Invalid or expired session credential' });
             }
             req.user = user;
             next();
@@ -87,7 +90,8 @@ export const verifySessionOwnership = (req: AuthenticatedRequest, res: Response,
     if (
         req.user.role === 'PARTICIPANT_SESSION' &&
         req.user.sessionId &&
-        req.user.sessionId === routeSessionId
+        req.user.sessionId === routeSessionId &&
+        (!req.body.testId || req.body.testId === req.user.testId)
     ) {
         return next();
     }
@@ -107,3 +111,15 @@ export const generateAdminToken = (id: string, role: string) => {
     const secret = validateAndGetJwtSecret();
     return jwt.sign({ id, role }, secret, { expiresIn: '12h' });
 };
+
+export const credentialDigest = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
+
+export async function generateRefreshToken(subject: string, participantId: string | null, role: string,
+    db: Prisma.TransactionClient = prisma) {
+    const token = crypto.randomBytes(32).toString('hex');
+    await db.refreshCredential.create({ data: {
+        digest: credentialDigest(token), subject, participantId, role,
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    } });
+    return token;
+}

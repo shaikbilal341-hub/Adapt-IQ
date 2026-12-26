@@ -1,38 +1,21 @@
+import { registration } from './enrollmentFixture';
 import dotenv from 'dotenv';
 dotenv.config();
 
 import request from 'supertest';
-import bcrypt from 'bcrypt';
 import app from '../src/server';
 import prisma from '../src/config/database';
-import { generateSessionToken, generateAdminToken } from '../src/middleware/auth.middleware';
+import { generateAdminToken } from '../src/middleware/auth.middleware';
 
 describe('Adapt-IQ Backend API Integration Tests', () => {
     let participantToken: string;
     let adminToken: string;
-    const testSessionId = 'SESSION_TEST_1234';
+    let testSessionId: string;
+    let testId: string;
 
     beforeAll(async () => {
-        // Clean test DB
-        await prisma.sensorSample.deleteMany();
-        await prisma.actionEvent.deleteMany();
-        await prisma.uploadBatch.deleteMany();
-        await prisma.session.deleteMany();
-        await prisma.participant.deleteMany();
-        await prisma.adminUser.deleteMany();
-
-        // Create admin user
-        const passwordHash = await bcrypt.hash('adminpassword123', 10);
-        await prisma.adminUser.create({
-            data: {
-                email: 'researcher@adaptiq.org',
-                passwordHash,
-                role: 'RESEARCHER'
-            }
-        });
-
         adminToken = generateAdminToken('admin-uuid-1', 'RESEARCHER');
-        participantToken = generateSessionToken(testSessionId, 'PARTICIPANT_TEST_001');
+
     });
 
     afterAll(async () => {
@@ -42,12 +25,13 @@ describe('Adapt-IQ Backend API Integration Tests', () => {
     test('1. Anonymous Participant Session Start & Token Generation', async () => {
         const res = await request(app)
             .post('/api/v1/auth/participant/session/start')
-            .send({ participantType: 'ADULT', condition: 'SITTING', ageGroup: '18-25' });
+            .send(await registration());
 
         expect(res.status).toBe(201);
         expect(res.body).toHaveProperty('token');
         expect(res.body).toHaveProperty('sessionId');
         expect(res.body).toHaveProperty('testId');
+        ({token:participantToken,sessionId:testSessionId,testId}=res.body);
     });
 
     test('2. Register Research Session', async () => {
@@ -56,7 +40,7 @@ describe('Adapt-IQ Backend API Integration Tests', () => {
             .set('Authorization', `Bearer ${participantToken}`)
             .send({
                 sessionId: testSessionId,
-                testId: 'PARTICIPANT_TEST_001',
+                testId,
                 startTime: new Date().toISOString(),
                 orientation: 'portrait',
                 deviceModel: 'Normalized Device'
@@ -149,8 +133,8 @@ describe('Adapt-IQ Backend API Integration Tests', () => {
     });
 
     test('6. Gaming Activity (Runner & Driving) Production Upload, Idempotency & Admin Export Verification', async () => {
-        const gamingSessionId = 'SESSION_GAMING_RESEARCH_01';
-        const gamingToken = generateSessionToken(gamingSessionId, 'PARTICIPANT_GAME_007');
+        const {body} = await request(app).post('/api/v1/auth/participant/session/start').send(await registration()).expect(201);
+        const {token:gamingToken,sessionId:gamingSessionId} = body;
 
         // 1. Register gaming session
         await request(app)
@@ -158,7 +142,7 @@ describe('Adapt-IQ Backend API Integration Tests', () => {
             .set('Authorization', `Bearer ${gamingToken}`)
             .send({
                 sessionId: gamingSessionId,
-                testId: 'PARTICIPANT_GAME_007',
+                testId: body.testId,
                 startTime: new Date().toISOString(),
                 orientation: 'portrait',
                 deviceModel: 'Normalized Device'

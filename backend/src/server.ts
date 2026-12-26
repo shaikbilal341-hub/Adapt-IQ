@@ -7,6 +7,7 @@ import prisma from './config/database';
 import authRouter from './modules/auth/auth.controller';
 import sessionsRouter from './modules/sessions/sessions.controller';
 import experimentsRouter from './modules/experiments/experiments.controller';
+import adminRouter from './modules/admin/admin.controller';
 import { validateAndGetJwtSecret } from './middleware/auth.middleware';
 import { corsOptions } from './config/cors';
 
@@ -46,7 +47,7 @@ async function bootstrapAdminFromEnv() {
             console.log(`Provisioned initial administrator account: ${email}`);
         }
     } catch (e: any) {
-        console.error('Failed to bootstrap administrator account from environment:', e.message);
+        console.error('Failed to provision the initial administrator.');
     }
 }
 
@@ -70,11 +71,14 @@ app.get('/health/ready', async (req: Request, res: Response) => {
 app.use('/api/v1/auth', authRouter);
 app.use('/api/v1/sessions', sessionsRouter);
 app.use('/api/v1/experiments', experimentsRouter);
+app.use('/api/v1/admin', adminRouter);
 
 // Global Error Handler
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-    console.error('Unhandled error:', err);
-    res.status(500).json({ error: 'Internal Server Error' });
+    if (res.headersSent) return next(err);
+    const status = err.status === 413 ? 413 : err.status === 400 ? 400 : 500;
+    console.error(JSON.stringify({event:'request_error', method:req.method, status}));
+    res.status(status).json({ error: status === 413 ? 'Payload too large' : status === 400 ? 'Invalid request' : 'Internal Server Error' });
 });
 
 if (process.env.NODE_ENV !== 'test') {

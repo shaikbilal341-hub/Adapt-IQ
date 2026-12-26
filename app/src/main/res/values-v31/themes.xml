@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.AdaptIQ" parent="ParticipantWindow">
+        <item name="android:windowSplashScreenBackground">@color/participant_background</item>
+    </style>
+</resources>

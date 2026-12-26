@@ -1,110 +1,102 @@
 import { Router, Response } from 'express';
+import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
+import { ZodError } from 'zod';
 import prisma from '../../config/database';
 import { authenticateToken, requireRole, verifySessionOwnership, AuthenticatedRequest } from '../../middleware/auth.middleware';
 import { sessionRegisterSchema, sessionFinalizeSchema, sessionUploadSchema } from '../../validators/session.validator';
 
 const router = Router();
 
-// Register session metadata (App 1)
+class SessionError extends Error {
+    constructor(readonly status: number, message: string) { super(message); }
+}
+
+function sessionFailure(res: Response, error: unknown) {
+    if (error instanceof SessionError) return res.status(error.status).json({ error: error.message });
+    if (error instanceof ZodError) return res.status(400).json({ error: 'Invalid research record', fields: error.issues.map(i => i.path) });
+    return res.status(503).json({ error: 'Session operation unavailable. Retry later.' });
+}
+
+async function lockedSession(tx: Prisma.TransactionClient, sessionId: string, testId?: string) {
+    await tx.$queryRaw`SELECT id FROM sessions WHERE session_id = ${sessionId} FOR UPDATE`;
+    const session = await tx.session.findUnique({ where: { sessionId }, include: { participant: true } });
+    if (!session) throw new SessionError(404, 'Session not found');
+    if (testId && session.testId !== testId || session.participant?.withdrawnAt) throw new SessionError(403, 'Enrollment no longer authorized');
+    return session;
+}
+
 router.post('/', authenticateToken, verifySessionOwnership, async (req: AuthenticatedRequest, res: Response) => {
     try {
         const data = sessionRegisterSchema.parse(req.body);
-
-        let participant = await prisma.participant.findUnique({
-            where: { pseudonymId: data.testId }
-        });
-
-        if (!participant) {
-            participant = await prisma.participant.create({
-                data: { pseudonymId: data.testId }
+        await prisma.$transaction(async tx => {
+            const session = await lockedSession(tx, data.sessionId, data.testId);
+            if (session.status !== 'COMPLETED') await tx.session.update({
+                where: { id: session.id }, data: { orientation: data.orientation,
+                    deviceModel: data.deviceModel, availableSensors: data.availableSensors, startTime: new Date(data.startTime) }
             });
-        }
-
-        const session = await prisma.session.upsert({
-            where: { sessionId: data.sessionId },
-            update: {
-                testId: data.testId,
-                orientation: data.orientation,
-                deviceModel: data.deviceModel,
-                availableSensors: data.availableSensors
-            },
-            create: {
-                sessionId: data.sessionId,
-                testId: data.testId,
-                participantId: participant.id,
-                startTime: new Date(data.startTime),
-                orientation: data.orientation,
-                deviceModel: data.deviceModel,
-                availableSensors: data.availableSensors,
-                status: 'PENDING'
-            }
         });
-
-        return res.status(201).json({ message: 'Session registered', sessionId: session.sessionId });
-    } catch (error: any) {
-        console.error("Error in session register:", error);
-        return res.status(400).json({ error: error.message });
-    }
+        return res.status(201).json({ message: 'Session registered', sessionId: data.sessionId });
+    } catch (e) { return sessionFailure(res, e); }
 });
 
-// Finalize session (App 1)
 router.post('/:sessionId/finalize', authenticateToken, verifySessionOwnership, async (req: AuthenticatedRequest, res: Response) => {
     try {
         const { sessionId } = req.params;
         const data = sessionFinalizeSchema.parse(req.body);
-
-        const session = await prisma.session.update({
-            where: { sessionId },
-            data: {
-                endTime: new Date(data.endTime),
-                status: 'COMPLETED'
-            }
+        await prisma.$transaction(async tx => {
+            const session = await lockedSession(tx, sessionId, req.user?.testId);
+            if (data.eventCount !== undefined && await tx.actionEvent.count({ where: { sessionId: session.id } }) !== data.eventCount ||
+                data.sensorCount !== undefined && await tx.sensorSample.count({ where: { sessionId: session.id } }) !== data.sensorCount)
+                throw new SessionError(409, 'Local and server record counts differ');
+            if (new Date(data.endTime) < session.startTime) throw new SessionError(400, 'End precedes session start');
+            if (session.status !== 'COMPLETED') await tx.session.update({ where: { id: session.id }, data: {
+                endTime: new Date(data.endTime), status: 'COMPLETED'
+            } });
         });
-
-        return res.json({ message: 'Session finalized', sessionId: session.sessionId, status: session.status });
-    } catch (error: any) {
-        console.error("Error in session finalize:", error);
-        return res.status(400).json({ error: error.message });
-    }
+        return res.json({ sessionId, status: 'COMPLETED' });
+    } catch (e) { return sessionFailure(res, e); }
 });
 
-// Idempotent batch upload (App 1)
 router.post('/:sessionId/upload', authenticateToken, verifySessionOwnership, async (req: AuthenticatedRequest, res: Response) => {
     try {
         const { sessionId } = req.params;
-        const uploadData = sessionUploadSchema.parse(req.body);
-
-        const session = await prisma.session.findUnique({ where: { sessionId } });
-        if (!session) {
-            return res.status(404).json({ error: 'Session not found' });
-        }
-
+        const batch = sessionUploadSchema.parse(req.body);
+        const serialized = JSON.stringify(batch, (_, value) => typeof value === 'bigint' ? value.toString() : value);
+        const payloadHash = crypto.createHash('sha256').update(serialized).digest('hex');
         await prisma.$transaction(async tx => {
-            // Claim the batch inside the same transaction as its contents.
-            const receipt = await tx.uploadBatch.createMany({
-                data: [{ sessionId, batchIndex: uploadData.batchIndex }],
-                skipDuplicates: true
+            const session = await lockedSession(tx, sessionId, req.user?.testId);
+            const key = { sessionId, batchIndex: batch.batchIndex };
+            const previous = await tx.uploadBatch.findUnique({ where: { sessionId_batchIndex: key } });
+            if (previous) {
+                if (previous.payloadHash !== payloadHash) throw new SessionError(409, 'Batch content cannot be reconciled with original receipt');
+                return;
+            }
+            if (session.status === 'COMPLETED') throw new SessionError(409, 'Completed session is sealed');
+            if (!batch.events.length && !batch.sensorSamples.length) throw new SessionError(400, 'Empty upload');
+            if (session.assignedProtocol) {
+                const protocol = session.assignedProtocol as {activities:Array<{activity:string;trials:number}>};
+                const modes = new Map([['runner','portrait_runner'],['driving','landscape_driving'],['match','portrait_match']]);
+                for (const row of [...batch.events,...batch.sensorSamples]) {
+                    const [label,mode,extra] = row.activity.split(':');
+                    const activity = mode ? modes.get(mode) : label;
+                    const assigned = protocol.activities.find(a => a.activity === activity || (mode && a.activity === 'gaming'));
+                    if (!assigned || extra !== undefined || (mode && label !== 'gaming' && label !== activity)
+                        || (row.protocolTrial ?? 1) > assigned.trials) throw new SessionError(400,'Unassigned activity or trial');
+                }
+            }
+            await tx.uploadBatch.create({ data: { ...key, payloadHash } });
+            if (batch.events.length) await tx.actionEvent.createMany({
+                data: batch.events.map(event => ({ ...event, sessionId: session.id }))
             });
-            if (receipt.count === 0) return;
-
-            await tx.actionEvent.createMany({
-                data: uploadData.events.map(event => ({ ...event, sessionId: session.id })),
-                skipDuplicates: true
-            });
-            await tx.sensorSample.createMany({
-                data: uploadData.sensorSamples.map(sample => ({ ...sample, sessionId: session.id }))
+            if (batch.sensorSamples.length) await tx.sensorSample.createMany({
+                data: batch.sensorSamples.map(sample => ({ ...sample, sessionId: session.id }))
             });
         });
-
-        return res.json({
-            message: 'Batch uploaded successfully',
-            batchIndex: uploadData.batchIndex,
-            eventsProcessed: uploadData.events.length,
-            sensorsProcessed: uploadData.sensorSamples.length
-        });
-    } catch (error: any) {
-        console.error("Error in session upload:", error);
-        return res.status(400).json({ error: error.message });
+        return res.json({ batchIndex: batch.batchIndex, eventsProcessed: batch.events.length, sensorsProcessed: batch.sensorSamples.length });
+    } catch (e) {
+        if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') return res.status(409).json({ error: 'Duplicate event ID in session' });
+        return sessionFailure(res, e);
     }
 });
 
@@ -122,7 +114,7 @@ router.get('/', authenticateToken, requireRole('RESEARCHER'), async (req: Authen
         return res.json(sessions);
     } catch (error: any) {
         console.error("Error in admin list sessions:", error);
-        return res.status(500).json({ error: error.message });
+        return res.status(500).json({ error: 'Session service unavailable.' });
     }
 });
 
@@ -155,7 +147,7 @@ router.get('/admin/export', authenticateToken, requireRole('RESEARCHER'), async 
         return res.json({ exportedAt: new Date().toISOString(), totalSessions: serializedSessions.length, sessions: serializedSessions });
     } catch (error: any) {
         console.error("Error in admin export:", error);
-        return res.status(500).json({ error: error.message });
+        return res.status(500).json({ error: 'Session service unavailable.' });
     }
 });
 
@@ -195,7 +187,7 @@ router.get('/:sessionId', authenticateToken, requireRole('RESEARCHER'), async (r
         return res.json(serialized);
     } catch (error: any) {
         console.error("Error in admin session detail:", error);
-        return res.status(500).json({ error: error.message });
+        return res.status(500).json({ error: 'Session service unavailable.' });
     }
 });
 

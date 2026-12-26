@@ -34,6 +34,7 @@ fun validateProductionEndpoint(url: String): String {
     }
     try {
         val uri = java.net.URI(trimmed)
+        require(uri.userInfo == null && uri.query == null && uri.fragment == null) { "Use a server URL without credentials, query or fragment." }
         val host = uri.host?.lowercase() ?: throw IllegalStateException("FATAL: Production URL is malformed: missing valid host.")
         if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" ||
             host.startsWith("192.168.") || host.startsWith("10.") ||
@@ -62,13 +63,20 @@ data class ParticipantSessionStartRequest(
     @SerializedName("deviceModel") val deviceModel: String,
     val ageYears: Int? = null,
     val gender: String? = null,
-    val joinCode: String? = null
+    val joinCode: String? = null,
+    val consentAccepted: Boolean = false,
+    val guardianConsent: Boolean = false,
+    val consentVersion: String = "1",
+    val androidVersion: String? = null,
+    val devicePseudonym: String? = null
 )
 
 data class ParticipantSessionStartResponse(
     @SerializedName("sessionId") val sessionId: String,
     @SerializedName("testId") val testId: String,
-    @SerializedName("token") val token: String
+    @SerializedName("token") val token: String,
+    val refreshToken: String,
+    val experiment: com.example.adaptiq.data.AssignedExperiment?
 )
 
 data class RegisterSessionRequest(
@@ -81,7 +89,9 @@ data class RegisterSessionRequest(
 )
 
 data class FinalizeSessionRequest(
-    @SerializedName("endTime") val endTime: String
+    @SerializedName("endTime") val endTime: String,
+    val sensorCount: Int,
+    val eventCount: Int
 )
 
 data class ActionEventDto(
@@ -95,22 +105,28 @@ data class ActionEventDto(
     @SerializedName("result") val result: String,
     @SerializedName("attemptId") val attemptId: Int,
     @SerializedName("durationMs") val durationMs: Long,
-    @SerializedName("touchInfo") val touchInfo: String?
+    @SerializedName("touchInfo") val touchInfo: String?,
+    val protocolTrial: Int? = null,
+    val difficulty: String? = null,
+    val gameVersion: String? = null
 )
 
 data class SensorSampleDto(
     @SerializedName("timestamp") val timestamp: Long,
     @SerializedName("elapsedMs") val elapsedMs: Long,
     @SerializedName("activity") val activity: String,
-    @SerializedName("accX") val accX: Float,
-    @SerializedName("accY") val accY: Float,
-    @SerializedName("accZ") val accZ: Float,
-    @SerializedName("gyroX") val gyroX: Float,
-    @SerializedName("gyroY") val gyroY: Float,
-    @SerializedName("gyroZ") val gyroZ: Float,
-    @SerializedName("proximity") val proximity: Float,
-    @SerializedName("accMagnitude") val accMagnitude: Float,
-    @SerializedName("gyroMagnitude") val gyroMagnitude: Float
+    @SerializedName("accX") val accX: Float?,
+    @SerializedName("accY") val accY: Float?,
+    @SerializedName("accZ") val accZ: Float?,
+    @SerializedName("gyroX") val gyroX: Float?,
+    @SerializedName("gyroY") val gyroY: Float?,
+    @SerializedName("gyroZ") val gyroZ: Float?,
+    @SerializedName("proximity") val proximity: Float?,
+    @SerializedName("accMagnitude") val accMagnitude: Float?,
+    @SerializedName("gyroMagnitude") val gyroMagnitude: Float?,
+    val protocolTrial: Int? = null,
+    val difficulty: String? = null,
+    val gameVersion: String? = null
 )
 
 data class UploadBatchRequest(
@@ -119,9 +135,23 @@ data class UploadBatchRequest(
     @SerializedName("sensorSamples") val sensorSamples: List<SensorSampleDto>
 )
 
+data class BatchReceipt(val batchIndex: Int, val eventsProcessed: Int, val sensorsProcessed: Int)
+
 interface AdaptIqApi {
+    @retrofit2.http.GET("health/ready")
+    suspend fun health(): Response<Map<String, String>>
+
+    @POST("api/v1/auth/participant/server-proof")
+    suspend fun serverProof(@Body body: Map<String, String>): Response<Map<String, String>>
+
+    @POST("api/v1/auth/refresh")
+    suspend fun refresh(@Body body: Map<String, String>): Response<Map<String, String>>
+
+    @POST("api/v1/auth/participant/experiment/preview")
+    suspend fun previewExperiment(@Body request: Map<String, @JvmSuppressWildcards Any>): Response<com.example.adaptiq.data.AssignedExperiment>
+
     @POST("api/v1/auth/participant/session/start")
-    suspend fun startParticipantSession(@Body request: ParticipantSessionStartRequest): Response<ParticipantSessionStartResponse>
+    suspend fun startParticipantSession(@Body request: ParticipantSessionStartRequest, @Header("Authorization") authorization: String? = null): Response<ParticipantSessionStartResponse>
 
     @POST("api/v1/sessions")
     suspend fun registerSession(
@@ -141,7 +171,7 @@ interface AdaptIqApi {
         @Header("Authorization") token: String,
         @Path("sessionId") sessionId: String,
         @Body request: UploadBatchRequest
-    ): Response<Map<String, Any>>
+    ): Response<BatchReceipt>
 }
 
 object AdaptIqHttpClient {
@@ -165,8 +195,9 @@ object AdaptIqHttpClient {
         baseUrl = url
     }
 
-    private fun createApi(url: String): AdaptIqApi {
+    fun createApi(url: String): AdaptIqApi {
         return Retrofit.Builder()
+            .client(okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build())
             .baseUrl(url)
             .addConverterFactory(GsonConverterFactory.create())
             .build()

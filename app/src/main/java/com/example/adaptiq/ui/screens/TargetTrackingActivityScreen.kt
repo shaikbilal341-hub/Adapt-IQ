@@ -2,13 +2,21 @@ package com.example.adaptiq.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.sin
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -19,7 +27,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.adaptiq.ui.components.*
 import com.example.adaptiq.ui.theme.*
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -37,26 +44,51 @@ fun TargetTrackingActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val totalTrials = 3
+    val totalTrials = LocalResearchProtocol.current.trials ?: 3
     var currentTrial by remember { mutableIntStateOf(1) }
     var isPractice by remember { mutableStateOf(true) }
+    val protocol = LocalResearchProtocol.current
+    LaunchedEffect(currentTrial, isPractice) { if (!isPractice) protocol.onTrialChanged(currentTrial) }
     var isCompleted by remember { mutableStateOf(false) }
-    var trialStartTime by remember { mutableLongStateOf(0L) }
     var feedbackText by remember { mutableStateOf("Hold your finger on the moving target to track it.") }
 
-    var targetOffsetX by remember { mutableFloatStateOf(0f) }
-    var targetOffsetY by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(currentTrial, isPractice) {
-        if (!isPractice) {
-            trialStartTime = System.currentTimeMillis()
+    var bounds by remember { mutableStateOf(IntSize.Zero) }
+    var target by remember { mutableStateOf(Offset.Zero) }
+    var finger by remember(currentTrial, isPractice) { mutableStateOf<Offset?>(null) }
+    var heldSince by remember(currentTrial, isPractice) { mutableLongStateOf(0L) }
+    var samples by remember(currentTrial, isPractice) { mutableIntStateOf(0) }
+    var hits by remember(currentTrial, isPractice) { mutableIntStateOf(0) }
+    var distanceSum by remember(currentTrial, isPractice) { mutableFloatStateOf(0f) }
+    val radiusPx = with(androidx.compose.ui.platform.LocalDensity.current) { 30.dp.toPx() }
+    LaunchedEffect(currentTrial, isPractice, bounds, isCompleted) {
+        if (isCompleted || bounds == IntSize.Zero) return@LaunchedEffect
+        val origin = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { frame ->
+                val seconds = (frame - origin) / 1_000_000_000.0
+                target = Offset(
+                    bounds.width * (0.5 + 0.32 * sin(seconds * 1.4)).toFloat(),
+                    bounds.height * (0.5 + 0.25 * sin(seconds * 2.0)).toFloat()
+                )
+                finger?.let { position ->
+                    val error = (position - target).getDistance()
+                    samples++
+                    distanceSum += error
+                    if (error <= radiusPx) hits++
+                }
+            }
         }
     }
 
-    AdaptIQScreenContainer(scrollable = false) {
+    if (!isPractice && isCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
+    AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 8 of 13: Target Tracking",
-            subtitle = "Follow the moving target with your finger."
+            title = "Target Tracking",
+            subtitle = "Follow the moving dot for at least one second, then lift your finger."
         )
 
         PracticeHeader(
@@ -94,58 +126,54 @@ fun TargetTrackingActivityScreen(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(SurfaceElevatedVariant, shape = RoundedCornerShape(20.dp))
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragEnd = {
-                                val duration = if (trialStartTime > 0) System.currentTimeMillis() - trialStartTime else 0L
-                                feedbackText = "✓ Tracking Completed!"
-                                if (!isPractice) {
-                                    onLogEvent("track", "target_tracking", "successful", currentTrial, duration, "offset_x=$targetOffsetX")
-                                }
-
-                                MainScope().launch {
-                                    delay(700)
-                                    if (currentTrial < totalTrials) {
-                                        currentTrial++
-                                        targetOffsetX = 0f
-                                        targetOffsetY = 0f
-                                        feedbackText = "Keep tracking the moving target..."
-                                    } else {
-                                        isCompleted = true
-                                    }
-                                }
-                            },
-                            onDrag = { change, dragAmount ->
+            Canvas(
+                Modifier.fillMaxWidth().height(240.dp).semantics { contentDescription = "Tracking area" }.clip(RoundedCornerShape(20.dp))
+                    .background(SurfaceElevatedVariant).onSizeChanged {
+                        bounds = it
+                        target = Offset(it.width / 2f, it.height / 2f)
+                    }
+                    .pointerInput(currentTrial, isPractice) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            down.consume()
+                            heldSince = down.uptimeMillis
+                            samples = 0
+                            hits = 0
+                            distanceSum = 0f
+                            finger = down.position
+                            var lastTime = heldSince
+                            var released = false
+                            do {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                lastTime = change.uptimeMillis
+                                finger = change.position
                                 change.consume()
-                                targetOffsetX += dragAmount.x * 0.5f
-                                targetOffsetY += dragAmount.y * 0.5f
+                                released = !change.pressed
+                            } while (!released)
+                            finger = null
+                            if (released && samples > 0) {
+                                val duration = lastTime - heldSince
+                                val hitPercent = 100 * hits / samples
+                                val success = duration >= 1000 && hitPercent >= 60
+                                if (!isPractice) onLogEvent("track", "target_tracking",
+                                    if (success) "successful" else "incorrect", currentTrial, duration,
+                                    "trajectory=v2,frames=$samples,on_target_pct=$hitPercent,mean_error_px=${(distanceSum / samples).toInt()},mean_error_radii=${distanceSum / samples / radiusPx}")
+                                feedbackText = if (success) "Track complete · $hitPercent% on target" else "Follow the dot for one second. $hitPercent% on target."
+                                if (success) {
+                                    if (currentTrial < totalTrials) currentTrial++ else isCompleted = true
+                                }
                             }
-                        )
-                    },
-                contentAlignment = Alignment.Center
+                        }
+                    }
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(68.dp)
-                        .offset { IntOffset(targetOffsetX.roundToInt(), targetOffsetY.roundToInt()) }
-                        .clip(CircleShape)
-                        .background(AccentTeal)
-                        .border(3.dp, Color.White.copy(alpha = 0.8f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                    )
+                val visibleTarget = if (target == Offset.Zero) center else target
+                finger?.let {
+                    drawLine(Color.White.copy(alpha = 0.55f), it, visibleTarget, 2.dp.toPx())
+                    drawCircle(if ((it - visibleTarget).getDistance() <= radiusPx) StatusSuccess else StatusWarning, 5.dp.toPx(), it)
                 }
+                drawCircle(AccentTeal.copy(alpha = 0.22f), radiusPx, visibleTarget)
+                drawCircle(AccentTeal, radiusPx * 0.55f, visibleTarget)
+                drawCircle(Color.White, radiusPx * 0.18f, visibleTarget)
             }
 
             AdaptIQSurfaceCard(
@@ -179,12 +207,9 @@ fun TargetTrackingActivityScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Next Activity",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

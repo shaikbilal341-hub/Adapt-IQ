@@ -6,8 +6,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@android:drawable/ic_menu_info_details"
-        android:label="Adapt-IQ Admin"
+        android:icon="@mipmap/ic_launcher"
+        android:label="${launcherLabel}"
         android:supportsRtl="true"
         android:usesCleartextTraffic="${usesCleartextTraffic}"
         android:theme="@style/Theme.AdaptIQ">
@@ -15,7 +15,7 @@
         <activity
             android:name=".AdminMainActivity"
             android:exported="true"
-            android:label="Adapt-IQ Admin"
+            android:label="${launcherLabel}"
             android:theme="@style/Theme.AdaptIQ"
             android:windowSoftInputMode="adjustResize">
 

@@ -19,6 +19,7 @@ enum class ActivityType(val id: String, val title: String) {
 enum class ActivityStatus {
     NOT_STARTED,
     IN_PROGRESS,
+    SKIPPED,
     COMPLETED
 }
 
@@ -50,3 +51,54 @@ data class SessionMetadata(
     val deviceModel: String = "",
     val isPractice: Boolean = false
 )
+
+/** Immutable protocol received from the enrollment transaction, in assigned order. */
+data class AssignedActivity(
+    val activity: String,
+    val durationSeconds: Int,
+    val trials: Int,
+    val difficulty: String? = null
+)
+
+data class AssignedExperiment(
+    val id: String,
+    val name: String,
+    val instructions: String,
+    val version: Int,
+    val practice: Boolean,
+    val activities: List<AssignedActivity>
+)
+
+data class EnrolledSession(
+    val sessionId: String,
+    val participantId: String,
+    val age: Int,
+    val gender: String,
+    val experiment: AssignedExperiment,
+    val completed: Set<String> = emptySet(),
+    val gameTrials: Map<String, Int> = emptyMap(),
+    // Older saved sessions have no skipped field.
+    val skipped: Set<String>? = null
+) {
+    val nextActivity: AssignedActivity?
+        get() = experiment.activities.firstOrNull { !isResolved(it.activity) }
+
+    fun progressLabel(): String = "${completed.size} of ${experiment.activities.size} activities complete" +
+        if (skipped.isNullOrEmpty()) "" else " · ${skipped.size} skipped"
+
+    fun isResolved(id: String) = id in completed || id in skipped.orEmpty()
+}
+
+const val EARLY_PLAY_CODE = "adaptiq-standard-early-play-v1"
+const val CHILD_CATALOG_ID = "adaptiq-standard-v1-child"
+fun standardCatalogId(age: Int) = when (age) {
+    in 1..4 -> EARLY_PLAY_CODE
+    in 5..17 -> CHILD_CATALOG_ID
+    else -> "adaptiq-standard-v1-adult"
+}
+
+val earlyActivityIds = setOf("early_bubbles_v1", "early_roll_v1", "early_shapes_v1")
+
+fun EnrolledSession.canOpen(task: AssignedActivity): Boolean =
+    !isResolved(task.activity) && (experiment.id == standardCatalogId(age) ||
+        (age in 1..4 && experiment.id == CHILD_CATALOG_ID) || nextActivity?.activity == task.activity)

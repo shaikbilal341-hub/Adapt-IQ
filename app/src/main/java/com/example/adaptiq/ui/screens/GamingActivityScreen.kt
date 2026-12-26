@@ -44,6 +44,8 @@ import java.util.Locale
 import kotlin.math.*
 import kotlin.random.Random
 
+internal const val MOTION_GAME_VERSION = "5"
+
 enum class GamingMode {
     SELECTION,
     RUNNER,
@@ -61,12 +63,17 @@ data class GamingTrialResults(
     val averageLatencyMs: Long,
     val extraMetricLabel: String,
     val extraMetricValue: String,
-    val completionStatus: String
+    val completionStatus: String,
+    val metrics: String = ""
 )
 
 @Composable
 fun GamingActivityScreen(
     initialGameMode: GamingMode = GamingMode.SELECTION,
+    durationSeconds: Int = 30,
+    difficulty: String = "STANDARD",
+    practiceEnabled: Boolean = true,
+    onOfficialStart: () -> Unit = {},
     onLogEvent: (
         expectedAction: String,
         detectedAction: String,
@@ -82,6 +89,7 @@ fun GamingActivityScreen(
     onActivityCompleted: (gameMode: String) -> Unit,
     onBack: () -> Unit
 ) {
+    val durationMs = durationSeconds * 1000L
     var gameMode by remember { mutableStateOf(initialGameMode) }
     var isPractice by remember { mutableStateOf(true) }
 
@@ -92,7 +100,7 @@ fun GamingActivityScreen(
 
     var accumulatedActiveMs by remember { mutableLongStateOf(0L) }
     var activeStartRealtime by remember { mutableLongStateOf(0L) }
-    var timeRemainingSeconds by remember { mutableIntStateOf(30) }
+    var timeRemainingSeconds by remember { mutableIntStateOf(durationSeconds) }
 
     var trialResults by remember { mutableStateOf<GamingTrialResults?>(null) }
     var currentAttemptId by remember { mutableIntStateOf(1) }
@@ -105,11 +113,11 @@ fun GamingActivityScreen(
             while (isGameRunning && !isGamePaused) {
                 val now = SystemClock.elapsedRealtime()
                 val currentSessionActiveMs = accumulatedActiveMs + (now - activeStartRealtime)
-                val remainingMs = (30_000L - currentSessionActiveMs).coerceAtLeast(0L)
-                timeRemainingSeconds = (remainingMs / 1000L).toInt()
+                val remainingMs = (durationMs - currentSessionActiveMs).coerceAtLeast(0L)
+                timeRemainingSeconds = ((remainingMs + 999L) / 1000L).toInt()
 
-                if (currentSessionActiveMs >= 30_000L) {
-                    accumulatedActiveMs = 30_000L
+                if (currentSessionActiveMs >= durationMs) {
+                    accumulatedActiveMs = durationMs
                     timeRemainingSeconds = 0
                     isGameRunning = false
                     isGameFinished = true
@@ -117,17 +125,15 @@ fun GamingActivityScreen(
                 }
                 delay(50L) // 20 Hz timer update precision
             }
-        } else if (isGamePaused && activeStartRealtime > 0L) {
-            accumulatedActiveMs += (SystemClock.elapsedRealtime() - activeStartRealtime)
-            activeStartRealtime = 0L
         }
     }
 
     fun startOfficialTrial(modeStr: String) {
+        onOfficialStart()
         isPractice = false
         accumulatedActiveMs = 0L
         activeStartRealtime = 0L
-        timeRemainingSeconds = 30
+        timeRemainingSeconds = durationSeconds
         isGameRunning = true
         isGamePaused = false
         isGameFinished = false
@@ -141,7 +147,7 @@ fun GamingActivityScreen(
             "successful",
             currentAttemptId,
             0L,
-            "mode=$modeStr,trial_type=official_30s",
+            "mode=$modeStr,trial_type=official,duration_s=$durationSeconds,game_version=$MOTION_GAME_VERSION,seed=7319,difficulty=$difficulty",
             modeStr
         )
     }
@@ -149,12 +155,12 @@ fun GamingActivityScreen(
     fun handlePauseResume(modeStr: String) {
         if (isGameRunning) {
             val newPaused = !isGamePaused
-            isGamePaused = newPaused
-            val currentActive = if (newPaused) {
-                accumulatedActiveMs + (SystemClock.elapsedRealtime() - activeStartRealtime)
-            } else {
-                accumulatedActiveMs
+            if (newPaused && activeStartRealtime > 0L) {
+                accumulatedActiveMs += SystemClock.elapsedRealtime() - activeStartRealtime
+                activeStartRealtime = 0L
             }
+            isGamePaused = newPaused
+            val currentActive = accumulatedActiveMs
             if (!isPractice) {
                 onLogEvent(
                     if (newPaused) "pause" else "resume",
@@ -185,12 +191,26 @@ fun GamingActivityScreen(
         isGameRunning = false
         isGamePaused = false
         trialResults = null
-        gameMode = GamingMode.SELECTION
+        if (initialGameMode == GamingMode.SELECTION) gameMode = GamingMode.SELECTION else onBack()
+    }
+
+    val host = LocalContext.current as? androidx.activity.ComponentActivity
+    DisposableEffect(host) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE && isGameRunning && !isGamePaused) {
+                handlePauseResume(if (gameMode == GamingMode.DRIVING) "driving" else "runner")
+            }
+        }
+        host?.lifecycle?.addObserver(observer)
+        onDispose { host?.lifecycle?.removeObserver(observer) }
     }
 
     // 1. RUNNER GAME: Dedicated Full-Screen Immersive Arcade View (Portrait 3D)
     if (gameMode == GamingMode.RUNNER) {
         Runner3DGameView(
+            durationSeconds = durationSeconds,
+            difficulty = difficulty,
+            practiceEnabled = practiceEnabled,
             trialAttemptId = currentAttemptId,
             isPractice = isPractice,
             isGameRunning = isGameRunning,
@@ -215,17 +235,18 @@ fun GamingActivityScreen(
                 if (!isPractice) {
                     onLogEvent(
                         "complete_trial",
-                        "completed_30s",
+                        "completed_trial",
                         "successful",
                         currentAttemptId,
-                        30_000L,
-                        "score=${results.score},avoided=${results.avoidedTotal},collisions=${results.collisionsTotal}",
+                        durationMs,
+                        "score=${results.score},avoided=${results.avoidedTotal},collisions=${results.collisionsTotal},${results.metrics}",
                         "runner"
                     )
+                    onActivityCompleted("runner")
                 }
             },
             onActivityCompleted = {
-                if (!isPractice) onActivityCompleted("runner")
+                if (!isPractice) onActivityCompleted("runner") else if (initialGameMode != GamingMode.SELECTION) onBack()
                 gameMode = GamingMode.SELECTION
                 isGameRunning = false
                 isGamePaused = false
@@ -241,6 +262,9 @@ fun GamingActivityScreen(
     // 2. DRIVING GAME: Dedicated Full-Screen Immersive Arcade View (Landscape)
     if (gameMode == GamingMode.DRIVING) {
         LandscapeDrivingGameView(
+            durationSeconds = durationSeconds,
+            difficulty = difficulty,
+            practiceEnabled = practiceEnabled,
             trialAttemptId = currentAttemptId,
             isPractice = isPractice,
             isGameRunning = isGameRunning,
@@ -265,17 +289,18 @@ fun GamingActivityScreen(
                 if (!isPractice) {
                     onLogEvent(
                         "complete_trial",
-                        "completed_30s",
+                        "completed_trial",
                         "successful",
                         currentAttemptId,
-                        30_000L,
-                        "score=${results.score},avoided=${results.avoidedTotal},collisions=${results.collisionsTotal},distance=${results.extraMetricValue}",
+                        durationMs,
+                        "score=${results.score},avoided=${results.avoidedTotal},collisions=${results.collisionsTotal},distance=${results.extraMetricValue},${results.metrics}",
                         "driving"
                     )
+                    onActivityCompleted("driving")
                 }
             },
             onActivityCompleted = {
-                if (!isPractice) onActivityCompleted("driving")
+                if (!isPractice) onActivityCompleted("driving") else if (initialGameMode != GamingMode.SELECTION) onBack()
                 gameMode = GamingMode.SELECTION
                 isGameRunning = false
                 isGamePaused = false
@@ -298,16 +323,8 @@ fun GamingActivityScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             AdaptIQSectionHeader(
-                title = "Gaming-style Interaction",
-                subtitle = "30-second playable research tasks evaluating motor reflexes, obstacle avoidance, steering stability, and response latency",
-                badgeText = "ACTIVITY 13 OF 13"
-            )
-
-            Text(
-                text = "Select 30-Second Research Mini-Game",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = AccentTeal
+                title = "Game library",
+                subtitle = "$durationSeconds seconds per trial · ${difficulty.lowercase().replaceFirstChar { it.uppercase() }} difficulty"
             )
 
             // Runner Mini-Game Card
@@ -317,7 +334,7 @@ fun GamingActivityScreen(
                     gameMode = GamingMode.RUNNER
                     onGameModeSelected("runner")
                     accumulatedActiveMs = 0L
-                    timeRemainingSeconds = 30
+                    timeRemainingSeconds = durationSeconds
                     isGameRunning = false
                     isGamePaused = false
                     isGameFinished = false
@@ -329,22 +346,13 @@ fun GamingActivityScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = AccentTeal.copy(alpha = 0.15f),
-                        border = BorderStroke(1.dp, AccentTeal.copy(alpha = 0.4f)),
-                        modifier = Modifier.size(54.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("🏃", fontSize = 26.sp)
-                        }
-                    }
+                    CourseArtwork(driving = false, modifier = Modifier.size(76.dp).clip(RoundedCornerShape(12.dp)))
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Temple Explorer 3D",
+                            text = "Canopy Run",
                             modifier = Modifier.fillMaxWidth(),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
@@ -355,7 +363,7 @@ fun GamingActivityScreen(
                             status = if (runnerCompleted) "SUCCESS" else "INFO"
                         )
                         Text(
-                            text = "Temple Run–style 3D endless runner. Navigate 3 stone-paved lanes through ancient ruins. Swipe to leap fallen tree logs, slide under ruined stone arches, and dodge giant carved idol monoliths.",
+                            text = "Swipe between the stone lanes. Jump logs and slide under arches.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -371,7 +379,7 @@ fun GamingActivityScreen(
                     gameMode = GamingMode.DRIVING
                     onGameModeSelected("driving")
                     accumulatedActiveMs = 0L
-                    timeRemainingSeconds = 30
+                    timeRemainingSeconds = durationSeconds
                     isGameRunning = false
                     isGamePaused = false
                     isGameFinished = false
@@ -383,22 +391,13 @@ fun GamingActivityScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = AccentBlue.copy(alpha = 0.15f),
-                        border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.4f)),
-                        modifier = Modifier.size(54.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("🏎️", fontSize = 26.sp)
-                        }
-                    }
+                    CourseArtwork(driving = true, modifier = Modifier.size(76.dp).clip(RoundedCornerShape(12.dp)))
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Dr. Driving Research Lab",
+                            text = "Dusk Highway",
                             modifier = Modifier.fillMaxWidth(),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
@@ -409,7 +408,7 @@ fun GamingActivityScreen(
                             status = if (drivingCompleted) "SUCCESS" else "INFO"
                         )
                         Text(
-                            text = "Highway driving simulation in horizontal landscape orientation with oncoming traffic, lane changes, interactive steering wheel, and dual floor pedals.",
+                            text = "Turn the wheel and use both pedals to avoid traffic on a mountain road.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -448,7 +447,10 @@ data class RunnerObstacle(
     val onsetElapsedRealtime: Long = 0L,
     var evaluated: Boolean = false,
     var hasCollided: Boolean = false,
-    var isAvoided: Boolean = false
+    var reactionMs: Long = -1L,
+    var isAvoided: Boolean = false,
+    var passedOutsideLane: Boolean = false,
+    var warningAtMs: Long = -1L
 )
 
 enum class RunnerActionState {
@@ -963,7 +965,7 @@ private fun PortraitRunnerGameView(
             // 2. FLANKING JUNGLE CANOPY & VEGETATION GROUND
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF064E3B), Color(0xFF022C22)),
+                    colors = listOf(Color(0xFF58695D), Color(0xFF253B3A)),
                     startY = horizonY,
                     endY = bottomY
                 ),
@@ -1946,1305 +1948,5 @@ private fun drawRunnerCharacter(
                 )
             }
         }
-    }
-}
-
-/**
- * Driving Traffic Vehicle Model
- */
-data class DrivingTrafficVehicle(
-    val vehicleId: Int,
-    val lane: Int, // 0=Left, 1=Center, 2=Right
-    var depth: Float, // 0.0 (horizon) to 1.0 (player)
-    val color: Color,
-    val vehicleType: Int = 0, // 0=Sedan/Taxi, 1=Coupe, 2=Van, 3=SUV
-    val onsetElapsedRealtime: Long,
-    var evaluated: Boolean = false
-)
-
-/**
- * 2. LANDSCAPE DRIVING GAME VIEW
- * Fully redesigned, arcade-grade Dr. Driving simulation featuring:
- * - Substantial, highly detailed GT Sports Car (190px x 265px) with visible body panels, cabin glass,
- *   aerodynamic rear wing, wide rubber tires, and animated front steering wheel angle
- * - High-intensity LED brake lighting system that casts expansive red volumetric glow when braking
- * - Multiple recognizable traffic vehicles (Sedans, Delivery Vans, Sports Coupes) with perspective scaling
- * - 3-Lane curving highway with realistic roadside curbs, guardrails, and scenery
- * - Continuous interactive steering wheel on lower-left and tactile gas/brake pedals on lower-right
- * - Exact 30-second monotonic active research timing
- */
-@Composable
-private fun LandscapeDrivingGameView(
-    trialAttemptId: Int = 1,
-    isPractice: Boolean,
-    isGameRunning: Boolean,
-    isGamePaused: Boolean,
-    timeRemainingSeconds: Int,
-    trialResults: GamingTrialResults?,
-    onStartPractice: () -> Unit,
-    onStartOfficialTrial: () -> Unit,
-    onPauseResume: () -> Unit,
-    onLogEvent: (expectedAction: String, detectedAction: String, result: String, attemptId: Int, durationMs: Long, touchInfo: String) -> Unit,
-    onTrialFinished: (GamingTrialResults) -> Unit,
-    onActivityCompleted: () -> Unit,
-    onBack: () -> Unit
-) {
-    val context = LocalContext.current
-    DisposableEffect(Unit) {
-        val activity = context as? Activity
-        val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose {
-            activity?.requestedOrientation = originalOrientation
-        }
-    }
-
-    BackHandler {
-        onBack()
-    }
-
-    var playerLane by remember { mutableIntStateOf(1) } // 0=Left, 1=Center, 2=Right
-    var carLateralOffset by remember { mutableFloatStateOf(0f) } // -100f to +100f
-    var speedKmH by remember { mutableIntStateOf(60) }
-    var wheelRotationAngle by remember { mutableFloatStateOf(0f) } // -110f to +110f
-    var isDraggingWheel by remember { mutableStateOf(false) }
-    var isAccelerating by remember { mutableStateOf(false) }
-    var isBraking by remember { mutableStateOf(false) }
-
-    var steeringStatus by remember { mutableStateOf("Steer with the wheel to stay centered & avoid traffic") }
-    var collisionFlash by remember { mutableStateOf(false) }
-
-    var pendingSteerTime by remember { mutableLongStateOf(0L) }
-    var pendingSteerAction by remember { mutableStateOf<String?>(null) }
-    var lastSteerLogTime by remember { mutableLongStateOf(0L) }
-
-    var distanceTraveledMeters by remember { mutableFloatStateOf(0f) }
-    var normalizedDeviation by remember { mutableFloatStateOf(0f) }
-    var deviationCount by remember { mutableIntStateOf(0) }
-    var wasDeviated by remember { mutableStateOf(false) }
-
-    var trafficEncountered by remember { mutableIntStateOf(0) }
-    var trafficAvoided by remember { mutableIntStateOf(0) }
-    var trafficCollisions by remember { mutableIntStateOf(0) }
-    var totalLatencySum by remember { mutableLongStateOf(0L) }
-    var latencyEventsCount by remember { mutableIntStateOf(0) }
-    var actionsCount by remember { mutableIntStateOf(0) }
-    var drivingScore by remember { mutableIntStateOf(0) }
-
-    val trafficCars = remember { mutableStateListOf<DrivingTrafficVehicle>() }
-    var trafficIdCounter by remember { mutableIntStateOf(1) }
-
-    var roadScrollOffset by remember { mutableFloatStateOf(0f) }
-    var roadCurveOffset by remember { mutableFloatStateOf(0f) }
-
-    // Reset game state whenever a new official trial attempt is initiated
-    LaunchedEffect(trialAttemptId) {
-        if (!isPractice && isGameRunning) {
-            trafficCars.clear()
-            carLateralOffset = 0f
-            playerLane = 1
-            wheelRotationAngle = 0f
-            trafficEncountered = 0
-            trafficAvoided = 0
-            trafficCollisions = 0
-            drivingScore = 0
-            distanceTraveledMeters = 0f
-            totalLatencySum = 0L
-            latencyEventsCount = 0
-            actionsCount = 0
-            collisionFlash = false
-        }
-    }
-
-    // Driving Simulation Loop
-    LaunchedEffect(isGameRunning, isGamePaused) {
-        var lastTrafficSpawn = SystemClock.elapsedRealtime()
-
-        while (isGameRunning && !isGamePaused) {
-            val now = SystemClock.elapsedRealtime()
-
-            // Smooth spring auto-centering of steering wheel when released
-            if (!isDraggingWheel && abs(wheelRotationAngle) > 0.5f) {
-                wheelRotationAngle *= 0.84f
-                if (abs(wheelRotationAngle) < 0.8f) wheelRotationAngle = 0f
-            }
-
-            // Acceleration & Braking dynamics
-            if (isAccelerating) {
-                speedKmH = (speedKmH + 2).coerceAtMost(120)
-            } else if (isBraking) {
-                speedKmH = (speedKmH - 3).coerceAtLeast(20)
-            } else {
-                if (speedKmH > 60) speedKmH = (speedKmH - 1).coerceAtLeast(60)
-                else if (speedKmH < 60) speedKmH = (speedKmH + 1).coerceAtMost(60)
-            }
-
-            // Steering dynamics: wheel rotation drives lateral car position
-            val steerDelta = (wheelRotationAngle / 70f) * (speedKmH / 60f) * 3.8f
-            carLateralOffset = (carLateralOffset + steerDelta).coerceIn(-100f, 100f)
-
-            // Dynamic player lane assignment
-            playerLane = when {
-                carLateralOffset < -33f -> 0 // Left lane
-                carLateralOffset > 33f -> 2  // Right lane
-                else -> 1                    // Center lane
-            }
-
-            // Distance & Score progression
-            val distanceDelta = (speedKmH * (1000f / 3600f) * 0.035f)
-            distanceTraveledMeters += distanceDelta
-            drivingScore += (distanceDelta * 0.25f).toInt()
-
-            // Road scroll & curving
-            roadScrollOffset = (roadScrollOffset + (speedKmH / 400f) * 0.05f) % 1.0f
-            roadCurveOffset = sin(distanceTraveledMeters * 0.012f) * 50f
-
-            // Traffic generation
-            if (now - lastTrafficSpawn > 2200L) {
-                lastTrafficSpawn = now
-                val lane = Random.nextInt(0, 3)
-                val type = Random.nextInt(0, 4)
-                val carColor = when (type) {
-                    0 -> Color(0xFFEAB308) // Yellow taxi
-                    1 -> Color(0xFF3B82F6) // Blue coupe
-                    2 -> Color(0xFF10B981) // Green delivery van
-                    else -> Color(0xFFA855F7) // Purple crossover
-                }
-                trafficCars.add(
-                    DrivingTrafficVehicle(
-                        vehicleId = trafficIdCounter++,
-                        lane = lane,
-                        depth = 0.0f,
-                        color = carColor,
-                        vehicleType = type,
-                        onsetElapsedRealtime = now
-                    )
-                )
-            }
-
-            // Advance & evaluate traffic
-            val trafficIterator = trafficCars.listIterator()
-            while (trafficIterator.hasNext()) {
-                val traffic = trafficIterator.next()
-                val approachSpeed = 0.016f + (speedKmH / 100f) * 0.018f
-                traffic.depth += approachSpeed
-
-                // Collision impact zone: depth between 0.84 and 0.98
-                if (traffic.depth >= 0.84f && !traffic.evaluated) {
-                    traffic.evaluated = true
-                    trafficEncountered++
-
-                    val isSameLane = (playerLane == traffic.lane)
-                    if (isSameLane) {
-                        trafficCollisions++
-                        speedKmH = (speedKmH - 30).coerceAtLeast(20)
-                        drivingScore = (drivingScore - 30).coerceAtLeast(0)
-                        collisionFlash = true
-                        steeringStatus = "💥 Collision with traffic in Lane ${traffic.lane + 1}!"
-
-                        if (!isPractice) {
-                            onLogEvent(
-                                "avoid_traffic",
-                                "stayed_in_lane",
-                                "collision",
-                                trialAttemptId,
-                                -1L,
-                                "encounter=${traffic.vehicleId},trafficLane=${traffic.lane},playerLane=$playerLane,speed=$speedKmH"
-                            )
-                        }
-                    } else {
-                        trafficAvoided++
-                        drivingScore += 45
-
-                        val qualifyingSteerTime = pendingSteerTime
-                        val steerLatency = if (qualifyingSteerTime > 0L && qualifyingSteerTime >= traffic.onsetElapsedRealtime) {
-                            qualifyingSteerTime - traffic.onsetElapsedRealtime
-                        } else {
-                            -1L
-                        }
-
-                        if (steerLatency > 0L) {
-                            totalLatencySum += steerLatency
-                            latencyEventsCount++
-                        }
-
-                        val detectedAction = if (steerLatency > 0L) (pendingSteerAction ?: "steer_around") else "steer_around"
-                        steeringStatus = "✓ Overtook traffic car smoothly!"
-
-                        if (!isPractice) {
-                            onLogEvent(
-                                "avoid_traffic",
-                                detectedAction,
-                                "successful",
-                                trialAttemptId,
-                                steerLatency,
-                                "encounter=${traffic.vehicleId},trafficLane=${traffic.lane},playerLane=$playerLane,speed=$speedKmH"
-                            )
-                        }
-
-                        pendingSteerTime = 0L
-                        pendingSteerAction = null
-                    }
-                } else if (traffic.depth > 1.15f) {
-                    trafficIterator.remove()
-                }
-            }
-
-            // Road lane deviation calculation
-            val roadBound = 110f
-            val dev = abs(carLateralOffset) / roadBound
-            normalizedDeviation = dev.coerceIn(0f, 2f)
-
-            if (normalizedDeviation > 1.0f && !wasDeviated) {
-                deviationCount++
-                wasDeviated = true
-                steeringStatus = "⚠️ Paved Road Boundary Exceeded!"
-                if (!isPractice) {
-                    onLogEvent("stay_in_lane", "lane_deviation", "deviation", trialAttemptId, -1L, "offset=$carLateralOffset,dev=$normalizedDeviation")
-                }
-            } else if (normalizedDeviation <= 1.0f && wasDeviated) {
-                wasDeviated = false
-            }
-
-            delay(35L)
-        }
-
-        // On 30-second official trial expired
-        if (!isGameRunning && timeRemainingSeconds == 0 && distanceTraveledMeters > 0f && trialResults == null) {
-            val avgLat = if (latencyEventsCount > 0) totalLatencySum / latencyEventsCount else -1L
-            onTrialFinished(
-                GamingTrialResults(
-                    gameMode = "Driving (Dr. Driving–Inspired)",
-                    durationSeconds = 30.0f,
-                    score = drivingScore,
-                    encountersTotal = trafficEncountered,
-                    avoidedTotal = trafficAvoided,
-                    collisionsTotal = trafficCollisions,
-                    actionsCount = actionsCount,
-                    averageLatencyMs = avgLat,
-                    extraMetricLabel = "Distance Traveled",
-                    extraMetricValue = "${distanceTraveledMeters.toInt()} meters",
-                    completionStatus = "COMPLETED"
-                )
-            )
-        }
-    }
-
-    LaunchedEffect(collisionFlash) {
-        if (collisionFlash) {
-            delay(300L)
-            collisionFlash = false
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0F172A))
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val width = size.width
-            val height = size.height
-
-            val horizonY = height * 0.22f
-            val bottomY = height
-
-            // 1. SKY & SUNSET HORIZON
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0F172A), Color(0xFF1E1B4B), Color(0xFF312E81)),
-                    startY = 0f,
-                    endY = horizonY
-                ),
-                topLeft = Offset(0f, 0f),
-                size = Size(width, horizonY)
-            )
-
-            // Distant Mountains
-            val mtnPath = Path().apply {
-                moveTo(0f, horizonY)
-                lineTo(width * 0.15f, horizonY - 35f)
-                lineTo(width * 0.32f, horizonY - 12f)
-                lineTo(width * 0.52f, horizonY - 48f)
-                lineTo(width * 0.74f, horizonY - 20f)
-                lineTo(width * 0.88f, horizonY - 40f)
-                lineTo(width, horizonY)
-                close()
-            }
-            drawPath(mtnPath, Color(0xFF1E293B))
-
-            // 2. ROADSIDE TERRAIN GROUND
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF064E3B), Color(0xFF022C22)),
-                    startY = horizonY,
-                    endY = bottomY
-                ),
-                topLeft = Offset(0f, horizonY),
-                size = Size(width, bottomY - horizonY)
-            )
-
-            // 3. ROAD PERSPECTIVE GEOMETRY (Landscape Highway)
-            val roadBottomW = width * 0.65f
-            val roadHorizonW = width * 0.18f
-            val horizonCenter = width / 2f + roadCurveOffset * 0.35f
-            val bottomCenter = width / 2f + roadCurveOffset
-
-            val leftBottomX = bottomCenter - roadBottomW / 2f
-            val rightBottomX = bottomCenter + roadBottomW / 2f
-            val leftHorizonX = horizonCenter - roadHorizonW / 2f
-            val rightHorizonX = horizonCenter + roadHorizonW / 2f
-
-            // Asphalt Road Surface
-            val roadPath = Path().apply {
-                moveTo(leftHorizonX, horizonY)
-                lineTo(rightHorizonX, horizonY)
-                lineTo(rightBottomX, bottomY)
-                lineTo(leftBottomX, bottomY)
-                close()
-            }
-            drawPath(
-                path = roadPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF1E293B), Color(0xFF0F172A)),
-                    startY = horizonY,
-                    endY = bottomY
-                )
-            )
-
-            // Roadside Alternating Red/White Curbs
-            val curbSegments = 12
-            for (cIdx in 0..curbSegments) {
-                val depth1 = ((cIdx.toFloat() / curbSegments) + roadScrollOffset * (1f / curbSegments)) % 1.0f
-                val depth2 = (depth1 + (0.8f / curbSegments)).coerceAtMost(1.0f)
-                if (depth2 > depth1) {
-                    val y1 = horizonY + (bottomY - horizonY) * depth1
-                    val y2 = horizonY + (bottomY - horizonY) * depth2
-
-                    val w1 = roadHorizonW + (roadBottomW - roadHorizonW) * depth1
-                    val w2 = roadHorizonW + (roadBottomW - roadHorizonW) * depth2
-                    val c1 = horizonCenter + (bottomCenter - horizonCenter) * depth1
-                    val c2 = horizonCenter + (bottomCenter - horizonCenter) * depth2
-
-                    val curbColor = if (cIdx % 2 == 0) Color(0xFFEF4444) else Color(0xFFF8FAFC)
-                    val curbWidth1 = 6f + depth1 * 16f
-                    val curbWidth2 = 6f + depth2 * 16f
-
-                    // Left curb
-                    val lCurb = Path().apply {
-                        moveTo(c1 - w1 / 2f - curbWidth1, y1)
-                        lineTo(c1 - w1 / 2f, y1)
-                        lineTo(c2 - w2 / 2f, y2)
-                        lineTo(c2 - w2 / 2f - curbWidth2, y2)
-                        close()
-                    }
-                    drawPath(lCurb, curbColor)
-
-                    // Right curb
-                    val rCurb = Path().apply {
-                        moveTo(c1 + w1 / 2f, y1)
-                        lineTo(c1 + w1 / 2f + curbWidth1, y1)
-                        lineTo(c2 + w2 / 2f + curbWidth2, y2)
-                        lineTo(c2 + w2 / 2f, y2)
-                        close()
-                    }
-                    drawPath(rCurb, curbColor)
-                }
-            }
-
-            // 4. THREE ROAD LANES WITH ANIMATED DASHED LINES
-            for (laneDiv in 1..2) {
-                val topX = leftHorizonX + (roadHorizonW / 3f) * laneDiv
-                val botX = leftBottomX + (roadBottomW / 3f) * laneDiv
-
-                for (dashIdx in 0..7) {
-                    val depth = (dashIdx * 0.14f + roadScrollOffset * 0.14f) % 1.0f
-                    val dashY = horizonY + (bottomY - horizonY) * depth
-                    val dashX = topX + (botX - topX) * depth
-                    val dashH = 10f + depth * 32f
-                    val dashW = 3f + depth * 5.5f
-
-                    drawRoundRect(
-                        color = Color(0xFFFACC15),
-                        topLeft = Offset(dashX - dashW / 2f, dashY),
-                        size = Size(dashW, dashH),
-                        cornerRadius = CornerRadius(2f, 2f)
-                    )
-                }
-            }
-
-            // 5. DETAILED TRAFFIC VEHICLES WITH DEPTH SCALING
-            for (traffic in trafficCars) {
-                val obsY = horizonY + (bottomY - horizonY) * traffic.depth
-                val currentRoadW = roadHorizonW + (roadBottomW - roadHorizonW) * traffic.depth
-                val currentCenter = horizonCenter + (bottomCenter - horizonCenter) * traffic.depth
-                val currentLeftX = currentCenter - currentRoadW / 2f
-                val laneW = currentRoadW / 3f
-                val trafficCenterX = currentLeftX + laneW * traffic.lane + (laneW / 2f)
-
-                val carW = laneW * 0.68f
-                val carH = carW * 1.35f
-
-                drawTrafficVehicle(
-                    scope = this,
-                    centerX = trafficCenterX,
-                    centerY = obsY,
-                    width = carW,
-                    height = carH,
-                    color = traffic.color,
-                    type = traffic.vehicleType
-                )
-            }
-
-            // 6. PLAYER CAR MODEL: SUBSTANTIAL, ELEVATED 3D SPORTS CAR
-            val playerLaneW = roadBottomW / 3f
-            val playerCarCenterX = bottomCenter + (carLateralOffset / 100f) * (playerLaneW * 1.12f)
-            val playerCarH = (height * 0.38f).coerceIn(160f, 220f)
-            val playerCarW = playerCarH * 0.72f
-            val playerCarY = bottomY - playerCarH * 0.54f
-
-            drawPlayerVehicle(
-                scope = this,
-                centerX = playerCarCenterX,
-                centerY = playerCarY,
-                width = playerCarW,
-                height = playerCarH,
-                wheelAngle = wheelRotationAngle,
-                isBraking = isBraking,
-                isAccelerating = isAccelerating,
-                collisionFlash = collisionFlash
-            )
-
-            // Full-screen Collision Impact Vignette
-            if (collisionFlash) {
-                drawRect(
-                    color = Color(0xFFDC2626).copy(alpha = 0.45f),
-                    topLeft = Offset(0f, 0f),
-                    size = Size(width, height)
-                )
-            }
-        }
-
-        // TOP LANDSCAPE FLOATING HUD BAR
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp)
-                .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left: Back button & Mode Badge
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(
-                    onClick = onBack,
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.Black.copy(alpha = 0.65f)),
-                    border = BorderStroke(1.dp, BorderSubtle),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text("✕ Exit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isPractice) Color(0xFFCA8A04) else Color(0xFF2563EB)
-                ) {
-                    Text(
-                        text = if (isPractice) "PRACTICE DRIVE" else "OFFICIAL 30s TRIAL",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-
-            // Center: Speedometer, Monotonic Countdown Timer & Score
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.75f),
-                    border = BorderStroke(1.dp, if (speedKmH > 90) Color(0xFFEF4444) else BorderSubtle)
-                ) {
-                    Text(
-                        text = "$speedKmH km/h",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = if (speedKmH > 90) Color(0xFFF87171) else Color(0xFF4ADE80),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, AccentTeal)
-                ) {
-                    Text(
-                        text = if (isPractice && !isGameRunning) "PRACTICE" else "⏱️ 00:%02d".format(timeRemainingSeconds),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.75f),
-                    border = BorderStroke(1.dp, BorderSubtle)
-                ) {
-                    Text(
-                        text = "Score: $drivingScore • ${distanceTraveledMeters.toInt()}m",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            // Right: Traffic Stats & Pause/Resume
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.75f),
-                    border = BorderStroke(1.dp, BorderSubtle)
-                ) {
-                    Text(
-                        text = "✓ $trafficAvoided   💥 $trafficCollisions",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (isGameRunning) {
-                    Button(
-                        onClick = onPauseResume,
-                        colors = ButtonDefaults.buttonColors(containerColor = if (isGamePaused) Color(0xFF16A34A) else Color(0xFF334155)),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Text(if (isGamePaused) "▶ Resume" else "⏸ Pause", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                }
-            }
-        }
-
-        // Floating Dynamic Steering Status Pill
-        Surface(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 58.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = Color.Black.copy(alpha = 0.65f)
-        ) {
-            Text(
-                text = steeringStatus,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp),
-                color = if (normalizedDeviation > 1.0f) Color(0xFFF87171) else Color(0xFF38BDF8),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        // LOWER-LEFT: INTERACTIVE DRAGGABLE RACING STEERING WHEEL
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 24.dp, bottom = 14.dp)
-                .size(175.dp)
-                .pointerInput(isGameRunning, isPractice) {
-                    val cx = size.width / 2f
-                    val cy = size.height / 2f
-                    var dragStartAngle = 0f
-                    var dragStartWheelAngle = 0f
-
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            isDraggingWheel = true
-                            dragStartAngle = Math.toDegrees(atan2((offset.y - cy).toDouble(), (offset.x - cx).toDouble())).toFloat()
-                            dragStartWheelAngle = wheelRotationAngle
-                        },
-                        onDragEnd = { isDraggingWheel = false },
-                        onDragCancel = { isDraggingWheel = false },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            val curAngle = Math.toDegrees(atan2((change.position.y - cy).toDouble(), (change.position.x - cx).toDouble())).toFloat()
-                            var deltaAngle = curAngle - dragStartAngle
-                            while (deltaAngle > 180f) deltaAngle -= 360f
-                            while (deltaAngle < -180f) deltaAngle += 360f
-
-                            val horizontalAssist = dragAmount.x * 0.45f
-                            val newAngle = (dragStartWheelAngle + deltaAngle + horizontalAssist).coerceIn(-110f, 110f)
-                            wheelRotationAngle = newAngle
-
-                            // Research event logging on significant steering action
-                            if (abs(newAngle) > 28f) {
-                                val now = SystemClock.elapsedRealtime()
-                                if (now - lastSteerLogTime > 350L) {
-                                    lastSteerLogTime = now
-                                    actionsCount++
-                                    val action = if (newAngle > 0) "steer_right" else "steer_left"
-                                    pendingSteerTime = now
-                                    pendingSteerAction = action
-                                    if (!isPractice && isGameRunning) {
-                                        onLogEvent(
-                                            action,
-                                            action,
-                                            "successful",
-                                            trialAttemptId,
-                                            -1L,
-                                            "wheelAngle=${newAngle.toInt()},lane=$playerLane,speed=$speedKmH"
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    )
-                }
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val cx = w / 2f
-                val cy = h / 2f
-                val rOuter = w * 0.46f
-
-                // Wheel Drop Shadow
-                drawCircle(color = Color.Black.copy(alpha = 0.55f), radius = rOuter, center = Offset(cx, cy + 8f))
-
-                rotate(wheelRotationAngle, pivot = Offset(cx, cy)) {
-                    val rimStroke = rOuter * 0.22f
-
-                    // Outer Leather Grip Rim
-                    drawCircle(
-                        color = Color(0xFF1E293B),
-                        radius = rOuter - rimStroke / 2f,
-                        style = Stroke(width = rimStroke)
-                    )
-
-                    // Textured grip notches at 9 & 3 o'clock
-                    drawArc(
-                        color = Color(0xFF334155),
-                        startAngle = 158f,
-                        sweepAngle = 44f,
-                        useCenter = false,
-                        style = Stroke(width = rimStroke * 1.15f),
-                        topLeft = Offset(cx - rOuter + rimStroke / 2f, cy - rOuter + rimStroke / 2f),
-                        size = Size((rOuter - rimStroke / 2f) * 2f, (rOuter - rimStroke / 2f) * 2f)
-                    )
-                    drawArc(
-                        color = Color(0xFF334155),
-                        startAngle = -22f,
-                        sweepAngle = 44f,
-                        useCenter = false,
-                        style = Stroke(width = rimStroke * 1.15f),
-                        topLeft = Offset(cx - rOuter + rimStroke / 2f, cy - rOuter + rimStroke / 2f),
-                        size = Size((rOuter - rimStroke / 2f) * 2f, (rOuter - rimStroke / 2f) * 2f)
-                    )
-
-                    // Racing Teal Center Alignment Strip at 12 o'clock
-                    drawArc(
-                        color = AccentTeal,
-                        startAngle = 262f,
-                        sweepAngle = 16f,
-                        useCenter = false,
-                        style = Stroke(width = rimStroke * 1.25f),
-                        topLeft = Offset(cx - rOuter + rimStroke / 2f, cy - rOuter + rimStroke / 2f),
-                        size = Size((rOuter - rimStroke / 2f) * 2f, (rOuter - rimStroke / 2f) * 2f)
-                    )
-
-                    // 3 Brushed Aluminum Structural Spokes
-                    val spokeWidth = 15f
-                    val hubRadius = rOuter * 0.38f
-                    drawLine(color = Color(0xFF64748B), start = Offset(cx - hubRadius, cy), end = Offset(cx - rOuter + rimStroke, cy), strokeWidth = spokeWidth)
-                    drawLine(color = Color(0xFF64748B), start = Offset(cx + hubRadius, cy), end = Offset(cx + rOuter - rimStroke, cy), strokeWidth = spokeWidth)
-                    drawLine(color = Color(0xFF64748B), start = Offset(cx, cy + hubRadius), end = Offset(cx, cy + rOuter - rimStroke), strokeWidth = spokeWidth)
-
-                    // Center Hub with Adapt-IQ Emblem
-                    drawCircle(color = Color(0xFF0F172A), radius = hubRadius, center = Offset(cx, cy))
-                    drawCircle(color = Color(0xFF94A3B8), radius = hubRadius, center = Offset(cx, cy), style = Stroke(width = 3f))
-                    drawCircle(color = AccentTeal, radius = hubRadius * 0.42f, center = Offset(cx, cy))
-                }
-            }
-        }
-
-        // LOWER-RIGHT: GAS & BRAKE PEDAL CONTROLS
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 28.dp, bottom = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            // Brake Pedal
-            Box(
-                modifier = Modifier
-                    .width(72.dp)
-                    .height(88.dp)
-                    .background(
-                        color = if (isBraking) StatusError else Color(0xFF7F1D1D),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .border(
-                        width = 2.dp,
-                        color = if (isBraking) Color(0xFFFCA5A5) else StatusError,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .pointerInput(isGameRunning) {
-                        detectTapGestures(
-                            onPress = {
-                                isBraking = true
-                                actionsCount++
-                                if (!isPractice && isGameRunning) {
-                                    onLogEvent("brake", "brake", "successful", trialAttemptId, -1L, "speed=$speedKmH")
-                                }
-                                tryAwaitRelease()
-                                isBraking = false
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    repeat(3) {
-                        Box(
-                            modifier = Modifier
-                                .width(46.dp)
-                                .height(3.dp)
-                                .background(Color(0xFFB91C1C).copy(alpha = 0.8f), RoundedCornerShape(1.dp))
-                        )
-                        Spacer(modifier = Modifier.height(5.dp))
-                    }
-                    Text("BRAKE", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-
-            // Gas (Accelerator) Pedal
-            Box(
-                modifier = Modifier
-                    .width(64.dp)
-                    .height(118.dp)
-                    .background(
-                        color = if (isAccelerating) StatusSuccess else Color(0xFF14532D),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .border(
-                        width = 2.dp,
-                        color = if (isAccelerating) Color(0xFF86EFAC) else StatusSuccess,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .pointerInput(isGameRunning) {
-                        detectTapGestures(
-                            onPress = {
-                                isAccelerating = true
-                                actionsCount++
-                                if (!isPractice && isGameRunning) {
-                                    onLogEvent("accelerate", "accelerate", "successful", trialAttemptId, -1L, "speed=$speedKmH")
-                                }
-                                tryAwaitRelease()
-                                isAccelerating = false
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    repeat(4) {
-                        Box(
-                            modifier = Modifier
-                                .width(40.dp)
-                                .height(3.dp)
-                                .background(Color(0xFF15803D).copy(alpha = 0.8f), RoundedCornerShape(1.dp))
-                        )
-                        Spacer(modifier = Modifier.height(7.dp))
-                    }
-                    Text("GAS", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-        }
-
-        // PRACTICE LAUNCH OVERLAY
-        if (isPractice && !isGameRunning && trialResults == null) {
-            AdaptIQSurfaceCard(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .widthIn(max = 440.dp)
-                    .padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(18.dp),
-                containerColor = SurfaceElevatedVariant,
-                borderColor = AccentBlue
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "🏎️ Dr. Driving Research Simulation",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = "• Drag the steering wheel (lower-left) to steer continuously.\n• Hold GAS to accelerate and BRAKE to slow down.\n• Avoid oncoming traffic across the 3 perspective lanes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        AdaptIQOutlinedButton(
-                            text = "Practice Drive",
-                            onClick = onStartPractice,
-                            modifier = Modifier.weight(1f),
-                            borderColor = BorderSubtle,
-                            textColor = TextPrimary
-                        )
-
-                        AdaptIQPrimaryButton(
-                            text = "Start Official 30s",
-                            onClick = onStartOfficialTrial,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-
-        // FROSTED PAUSE OVERLAY
-        if (isGamePaused) {
-            AdaptIQSurfaceCard(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .widthIn(max = 380.dp)
-                    .padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(18.dp),
-                containerColor = SurfaceElevatedVariant,
-                borderColor = BorderSubtle
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "⏸️ GAME PAUSED",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = "Active trial countdown is frozen.\nTap 'Resume' to continue gameplay.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary,
-                        textAlign = TextAlign.Center
-                    )
-                    AdaptIQPrimaryButton(
-                        text = "Resume Gameplay",
-                        onClick = onPauseResume,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
-        // TRIAL COMPLETED RESULTS DIALOG
-        if (trialResults != null) {
-            val res = trialResults
-            AdaptIQSurfaceCard(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .widthIn(max = 480.dp)
-                    .padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(18.dp),
-                containerColor = SurfaceElevatedVariant,
-                borderColor = StatusSuccess
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "✓ 30-Second Trial Completed",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = StatusSuccess
-                    )
-                    Text(
-                        text = "Status: ${res.completionStatus} • Active Duration: 30.00s",
-                        fontWeight = FontWeight.SemiBold,
-                        color = AccentTeal,
-                        fontSize = 12.sp
-                    )
-
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = BorderSubtle)
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Game Score:", color = TextPrimary, fontWeight = FontWeight.Bold)
-                        Text("${res.score} pts", fontWeight = FontWeight.Bold, color = StatusSuccess)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Traffic Avoided / Total:", color = TextSecondary)
-                        Text("${res.avoidedTotal} / ${res.encountersTotal}", color = AccentBlue)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Collisions Recorded:", color = TextSecondary)
-                        Text("${res.collisionsTotal}", color = if (res.collisionsTotal > 0) StatusError else StatusSuccess)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Steering & Pedal Actions:", color = TextSecondary)
-                        Text("${res.actionsCount}", color = TextPrimary)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Average Reaction Latency:", color = TextSecondary)
-                        Text(if (res.averageLatencyMs > 0L) "${res.averageLatencyMs} ms" else "NA", color = TextPrimary)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Distance Traveled:", color = TextSecondary)
-                        Text(res.extraMetricValue, color = TextPrimary)
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    AdaptIQPrimaryButton(
-                        text = if (isPractice) "Return to Game Selection" else "Record Game & Return to Selection",
-                        onClick = onActivityCompleted,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    AdaptIQOutlinedButton(
-                        text = "Retry 30-Second Scored Trial",
-                        onClick = onStartOfficialTrial,
-                        modifier = Modifier.fillMaxWidth(),
-                        borderColor = BorderSubtle,
-                        textColor = TextPrimary
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Detailed Canvas Drawing of Player GT Sports Car
- * Elevated Rear 3D Perspective (190px x 265px)
- */
-private fun drawPlayerVehicle(
-    scope: DrawScope,
-    centerX: Float,
-    centerY: Float,
-    width: Float,
-    height: Float,
-    wheelAngle: Float,
-    isBraking: Boolean,
-    isAccelerating: Boolean,
-    collisionFlash: Boolean
-) {
-    with(scope) {
-        val rollAngle = (wheelAngle / 110f) * 11f
-
-        rotate(rollAngle, pivot = Offset(centerX, centerY)) {
-            // 1. Ambient Ground Shadow
-            drawRoundRect(
-                color = Color.Black.copy(alpha = 0.55f),
-                topLeft = Offset(centerX - width * 0.52f, centerY - height * 0.45f + 12f),
-                size = Size(width * 1.04f, height * 0.95f),
-                cornerRadius = CornerRadius(22f, 22f)
-            )
-
-            // 2. Wide Tires
-            val tireW = width * 0.14f
-            val tireH = height * 0.22f
-
-            // Rear Left & Right Tires (Straight)
-            drawRoundRect(
-                color = Color(0xFF0F172A),
-                topLeft = Offset(centerX - width * 0.48f, centerY + height * 0.16f),
-                size = Size(tireW, tireH),
-                cornerRadius = CornerRadius(5f, 5f)
-            )
-            drawRoundRect(
-                color = Color(0xFF0F172A),
-                topLeft = Offset(centerX + width * 0.48f - tireW, centerY + height * 0.16f),
-                size = Size(tireW, tireH),
-                cornerRadius = CornerRadius(5f, 5f)
-            )
-
-            // Front Left & Right Tires (Steered with wheel angle!)
-            val frontSteerAngle = (wheelAngle / 110f) * 22f
-            rotate(frontSteerAngle, pivot = Offset(centerX - width * 0.48f + tireW / 2f, centerY - height * 0.26f)) {
-                drawRoundRect(
-                    color = Color(0xFF0F172A),
-                    topLeft = Offset(centerX - width * 0.48f, centerY - height * 0.36f),
-                    size = Size(tireW, tireH),
-                    cornerRadius = CornerRadius(5f, 5f)
-                )
-            }
-            rotate(frontSteerAngle, pivot = Offset(centerX + width * 0.48f - tireW / 2f, centerY - height * 0.26f)) {
-                drawRoundRect(
-                    color = Color(0xFF0F172A),
-                    topLeft = Offset(centerX + width * 0.48f - tireW, centerY - height * 0.36f),
-                    size = Size(tireW, tireH),
-                    cornerRadius = CornerRadius(5f, 5f)
-                )
-            }
-
-            // 3. Widebody Chassis Lower Diffuser
-            drawRoundRect(
-                color = Color(0xFF1E293B),
-                topLeft = Offset(centerX - width * 0.42f, centerY + height * 0.30f),
-                size = Size(width * 0.84f, height * 0.15f),
-                cornerRadius = CornerRadius(8f, 8f)
-            )
-            // Quad Chrome Exhaust Pipes
-            val exhaustRadius = 5.5f
-            val exhaustY = centerY + height * 0.44f
-            drawCircle(color = Color(0xFF94A3B8), radius = exhaustRadius, center = Offset(centerX - width * 0.26f, exhaustY))
-            drawCircle(color = Color(0xFF0F172A), radius = exhaustRadius * 0.6f, center = Offset(centerX - width * 0.26f, exhaustY))
-            drawCircle(color = Color(0xFF94A3B8), radius = exhaustRadius, center = Offset(centerX - width * 0.18f, exhaustY))
-            drawCircle(color = Color(0xFF0F172A), radius = exhaustRadius * 0.6f, center = Offset(centerX - width * 0.18f, exhaustY))
-
-            drawCircle(color = Color(0xFF94A3B8), radius = exhaustRadius, center = Offset(centerX + width * 0.18f, exhaustY))
-            drawCircle(color = Color(0xFF0F172A), radius = exhaustRadius * 0.6f, center = Offset(centerX + width * 0.18f, exhaustY))
-            drawCircle(color = Color(0xFF94A3B8), radius = exhaustRadius, center = Offset(centerX + width * 0.26f, exhaustY))
-            drawCircle(color = Color(0xFF0F172A), radius = exhaustRadius * 0.6f, center = Offset(centerX + width * 0.26f, exhaustY))
-
-            // 4. Main Sculpted Body (Vibrant Candy Red Sports Car)
-            val bodyBrush = Brush.verticalGradient(
-                colors = if (collisionFlash) {
-                    listOf(Color(0xFFEF4444), Color(0xFF7F1D1D))
-                } else {
-                    listOf(Color(0xFFDC2626), Color(0xFFB91C1C), Color(0xFF7F1D1D))
-                },
-                startY = centerY - height * 0.5f,
-                endY = centerY + height * 0.4f
-            )
-
-            drawRoundRect(
-                brush = bodyBrush,
-                topLeft = Offset(centerX - width * 0.44f, centerY - height * 0.45f),
-                size = Size(width * 0.88f, height * 0.85f),
-                cornerRadius = CornerRadius(24f, 24f)
-            )
-
-            // Dual Racing Center Stripes
-            val stripeW = 8f
-            drawRect(
-                color = Color.White.copy(alpha = 0.85f),
-                topLeft = Offset(centerX - stripeW - 3f, centerY - height * 0.45f),
-                size = Size(stripeW, height * 0.85f)
-            )
-            drawRect(
-                color = Color.White.copy(alpha = 0.85f),
-                topLeft = Offset(centerX + 3f, centerY - height * 0.45f),
-                size = Size(stripeW, height * 0.85f)
-            )
-
-            // Front Hood Air Extractor Vents
-            drawRoundRect(
-                color = Color(0xFF1E293B),
-                topLeft = Offset(centerX - width * 0.28f, centerY - height * 0.38f),
-                size = Size(width * 0.18f, height * 0.08f),
-                cornerRadius = CornerRadius(3f, 3f)
-            )
-            drawRoundRect(
-                color = Color(0xFF1E293B),
-                topLeft = Offset(centerX + width * 0.10f, centerY - height * 0.38f),
-                size = Size(width * 0.18f, height * 0.08f),
-                cornerRadius = CornerRadius(3f, 3f)
-            )
-
-            // 5. Aerodynamic Cabin Glasshouse
-            val cabinW = width * 0.62f
-            val cabinH = height * 0.44f
-            val cabinY = centerY - height * 0.22f
-
-            // Front Windshield
-            drawRoundRect(
-                brush = Brush.verticalGradient(listOf(Color(0xFF0F172A), Color(0xFF38BDF8).copy(alpha = 0.7f))),
-                topLeft = Offset(centerX - cabinW * 0.44f, cabinY),
-                size = Size(cabinW * 0.88f, cabinH * 0.32f),
-                cornerRadius = CornerRadius(8f, 8f)
-            )
-
-            // Carbon-Fiber Roof Panel
-            drawRoundRect(
-                color = Color(0xFF0F172A),
-                topLeft = Offset(centerX - cabinW * 0.42f, cabinY + cabinH * 0.28f),
-                size = Size(cabinW * 0.84f, cabinH * 0.34f),
-                cornerRadius = CornerRadius(6f, 6f)
-            )
-
-            // Rear Windshield Glass with Sky Reflection
-            drawRoundRect(
-                brush = Brush.verticalGradient(listOf(Color(0xFF38BDF8), Color(0xFF0B1222))),
-                topLeft = Offset(centerX - cabinW * 0.44f, cabinY + cabinH * 0.60f),
-                size = Size(cabinW * 0.88f, cabinH * 0.38f),
-                cornerRadius = CornerRadius(8f, 8f)
-            )
-
-            // Side Mirrors
-            val mirrorW = 16f
-            val mirrorH = 9f
-            drawRoundRect(color = Color(0xFF991B1B), topLeft = Offset(centerX - width * 0.48f - mirrorW, cabinY + 8f), size = Size(mirrorW, mirrorH), cornerRadius = CornerRadius(3f, 3f))
-            drawRoundRect(color = Color(0xFF38BDF8), topLeft = Offset(centerX - width * 0.48f - mirrorW + 2f, cabinY + 9f), size = Size(mirrorW - 4f, mirrorH - 2f), cornerRadius = CornerRadius(2f, 2f))
-
-            drawRoundRect(color = Color(0xFF991B1B), topLeft = Offset(centerX + width * 0.48f, cabinY + 8f), size = Size(mirrorW, mirrorH), cornerRadius = CornerRadius(3f, 3f))
-            drawRoundRect(color = Color(0xFF38BDF8), topLeft = Offset(centerX + width * 0.48f + 2f, cabinY + 9f), size = Size(mirrorW - 4f, mirrorH - 2f), cornerRadius = CornerRadius(2f, 2f))
-
-            // 6. High-Downforce Carbon Rear Wing / Spoiler
-            val wingW = width * 0.82f
-            val wingH = 16f
-            val wingY = centerY + height * 0.32f
-
-            // Dual Spoiler Mounting Pylons
-            drawRect(color = Color(0xFF0F172A), topLeft = Offset(centerX - width * 0.24f, wingY - 6f), size = Size(6f, 14f))
-            drawRect(color = Color(0xFF0F172A), topLeft = Offset(centerX + width * 0.24f - 6f, wingY - 6f), size = Size(6f, 14f))
-
-            // Main Wing Blade
-            drawRoundRect(
-                color = Color(0xFF0F172A),
-                topLeft = Offset(centerX - wingW / 2f, wingY),
-                size = Size(wingW, wingH),
-                cornerRadius = CornerRadius(4f, 4f)
-            )
-
-            // 7. Dynamic LED Taillights System
-            val tailLightY = centerY + height * 0.36f
-            val tailLightW = width * 0.28f
-            val tailLightH = 9f
-
-            val lightGlowColor = if (isBraking) Color(0xFFEF4444) else Color(0xFFDC2626)
-            val lightCoreColor = if (isBraking) Color.White else Color(0xFFFCA5A5)
-
-            // Volumetric Braking Glow on Pavement
-            if (isBraking) {
-                drawOval(
-                    color = Color(0xFFDC2626).copy(alpha = 0.55f),
-                    topLeft = Offset(centerX - width * 0.55f, tailLightY - 8f),
-                    size = Size(width * 1.10f, 42f)
-                )
-            }
-
-            // Left Taillight Blade
-            drawRoundRect(
-                color = lightGlowColor,
-                topLeft = Offset(centerX - width * 0.38f, tailLightY),
-                size = Size(tailLightW, tailLightH),
-                cornerRadius = CornerRadius(3f, 3f)
-            )
-            drawRoundRect(
-                color = lightCoreColor,
-                topLeft = Offset(centerX - width * 0.36f, tailLightY + 2f),
-                size = Size(tailLightW - 4f, tailLightH - 4f),
-                cornerRadius = CornerRadius(2f, 2f)
-            )
-
-            // Right Taillight Blade
-            drawRoundRect(
-                color = lightGlowColor,
-                topLeft = Offset(centerX + width * 0.38f - tailLightW, tailLightY),
-                size = Size(tailLightW, tailLightH),
-                cornerRadius = CornerRadius(3f, 3f)
-            )
-            drawRoundRect(
-                color = lightCoreColor,
-                topLeft = Offset(centerX + width * 0.38f - tailLightW + 2f, tailLightY + 2f),
-                size = Size(tailLightW - 4f, tailLightH - 4f),
-                cornerRadius = CornerRadius(2f, 2f)
-            )
-
-            // Illuminated License Plate "ADAPT-IQ"
-            drawRoundRect(
-                color = Color(0xFFF8FAFC),
-                topLeft = Offset(centerX - 24f, tailLightY + 10f),
-                size = Size(48f, 13f),
-                cornerRadius = CornerRadius(2f, 2f)
-            )
-        }
-    }
-}
-
-/**
- * Detailed Canvas Drawing of Traffic Vehicles
- */
-private fun drawTrafficVehicle(
-    scope: DrawScope,
-    centerX: Float,
-    centerY: Float,
-    width: Float,
-    height: Float,
-    color: Color,
-    type: Int
-) {
-    with(scope) {
-        // Shadow
-        drawRoundRect(
-            color = Color.Black.copy(alpha = 0.50f),
-            topLeft = Offset(centerX - width * 0.50f, centerY - height * 0.45f + 6f),
-            size = Size(width, height),
-            cornerRadius = CornerRadius(10f, 10f)
-        )
-
-        // Tires
-        val tireW = width * 0.16f
-        val tireH = height * 0.20f
-        drawRoundRect(color = Color(0xFF0F172A), topLeft = Offset(centerX - width * 0.48f, centerY - height * 0.30f), size = Size(tireW, tireH), cornerRadius = CornerRadius(3f, 3f))
-        drawRoundRect(color = Color(0xFF0F172A), topLeft = Offset(centerX + width * 0.48f - tireW, centerY - height * 0.30f), size = Size(tireW, tireH), cornerRadius = CornerRadius(3f, 3f))
-        drawRoundRect(color = Color(0xFF0F172A), topLeft = Offset(centerX - width * 0.48f, centerY + height * 0.15f), size = Size(tireW, tireH), cornerRadius = CornerRadius(3f, 3f))
-        drawRoundRect(color = Color(0xFF0F172A), topLeft = Offset(centerX + width * 0.48f - tireW, centerY + height * 0.15f), size = Size(tireW, tireH), cornerRadius = CornerRadius(3f, 3f))
-
-        // Vehicle Body
-        drawRoundRect(
-            brush = Brush.verticalGradient(listOf(color, color.copy(alpha = 0.75f))),
-            topLeft = Offset(centerX - width * 0.44f, centerY - height * 0.45f),
-            size = Size(width * 0.88f, height * 0.90f),
-            cornerRadius = CornerRadius(12f, 12f)
-        )
-
-        // Roof / Cabin Glasshouse
-        val cabinW = width * 0.65f
-        val cabinH = height * 0.45f
-        drawRoundRect(
-            color = Color(0xFF0F172A),
-            topLeft = Offset(centerX - cabinW / 2f, centerY - height * 0.20f),
-            size = Size(cabinW, cabinH),
-            cornerRadius = CornerRadius(6f, 6f)
-        )
-
-        // Taxi roof sign if taxi
-        if (type == 0) {
-            drawRoundRect(
-                color = Color(0xFFFDE047),
-                topLeft = Offset(centerX - 16f, centerY - height * 0.05f),
-                size = Size(32f, 10f),
-                cornerRadius = CornerRadius(3f, 3f)
-            )
-        }
-
-        // Dual Red Taillights
-        val tailLightRadius = width * 0.08f
-        val tailY = centerY + height * 0.38f
-        drawCircle(color = Color(0xFFEF4444), radius = tailLightRadius, center = Offset(centerX - width * 0.30f, tailY))
-        drawCircle(color = Color.White, radius = tailLightRadius * 0.45f, center = Offset(centerX - width * 0.30f, tailY))
-
-        drawCircle(color = Color(0xFFEF4444), radius = tailLightRadius, center = Offset(centerX + width * 0.30f, tailY))
-        drawCircle(color = Color.White, radius = tailLightRadius * 0.45f, center = Offset(centerX + width * 0.30f, tailY))
     }
 }

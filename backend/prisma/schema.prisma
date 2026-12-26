@@ -22,6 +22,8 @@ model Participant {
   pseudonymId String    @unique @map("pseudonym_id") // e.g. TEST_001
   createdAt   DateTime  @default(now()) @map("created_at")
   sessions    Session[]
+  withdrawnAt DateTime?
+  assignments ExperimentAssignment[]
 
   @@map("participants")
 }
@@ -30,6 +32,11 @@ model Session {
   ageYears Int?
   gender String?
   participantCategory String?
+  experimentVersion Int?
+  assignedProtocol Json?
+  consent ConsentRecord?
+  androidVersion String?
+  devicePseudonym String?
   experimentId String?
   experiment Experiment? @relation(fields: [experimentId], references: [id])
   id               String         @id @default(uuid())
@@ -51,6 +58,9 @@ model Session {
 }
 
 model ActionEvent {
+  protocolTrial Int? @map("protocol_trial")
+  difficulty String?
+  gameVersion String? @map("game_version")
   id             String   @id @default(uuid())
   eventId        BigInt   @map("event_id") // Unique event ID for idempotency
   sessionId      String   @map("session_id")
@@ -71,26 +81,30 @@ model ActionEvent {
 }
 
 model SensorSample {
+  protocolTrial Int? @map("protocol_trial")
+  difficulty String?
+  gameVersion String? @map("game_version")
   id            String   @id @default(uuid())
   sessionId     String   @map("session_id")
   session       Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   timestamp     BigInt
   elapsedMs     BigInt   @map("elapsed_ms")
   activity      String
-  accX          Float    @map("acc_x")
-  accY          Float    @map("acc_y")
-  accZ          Float    @map("acc_z")
-  gyroX         Float    @map("gyro_x")
-  gyroY         Float    @map("gyro_y")
-  gyroZ         Float    @map("gyro_z")
-  proximity     Float
-  accMagnitude  Float    @map("acc_magnitude")
-  gyroMagnitude Float    @map("gyro_magnitude")
+  accX          Float?    @map("acc_x")
+  accY          Float?    @map("acc_y")
+  accZ          Float?    @map("acc_z")
+  gyroX         Float?    @map("gyro_x")
+  gyroY         Float?    @map("gyro_y")
+  gyroZ         Float?    @map("gyro_z")
+  proximity     Float?
+  accMagnitude  Float?    @map("acc_magnitude")
+  gyroMagnitude Float?    @map("gyro_magnitude")
 
   @@map("sensor_samples")
 }
 
 model UploadBatch {
+  payloadHash String? @map("payload_hash")
   id         String   @id @default(uuid())
   sessionId  String   @map("session_id")
   batchIndex Int      @map("batch_index")
@@ -128,5 +142,40 @@ model Experiment {
   deadline    DateTime
   status      String   @default("Draft")
   sessions    Session[]
+  minAge      Int @default(1)
+  maxAge      Int @default(120)
+  ethicsApprovalRef String?
+  version Int @default(1)
+  assignments ExperimentAssignment[]
   @@map("experiments")
+}
+
+model RefreshCredential {
+  digest String @id
+  subject String
+  participantId String? @map("participant_id")
+  role String
+  expiresAt DateTime @map("expires_at")
+  @@index([expiresAt])
+  @@map("refresh_credentials")
+}
+
+model ExperimentAssignment {
+  experimentId String
+  participantId String
+  experiment Experiment @relation(fields: [experimentId], references: [id], onDelete: Cascade)
+  participant Participant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  @@id([experimentId, participantId])
+  @@map("experiment_assignments")
+}
+
+model ConsentRecord {
+  sessionId String @id
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  acceptedAt DateTime @default(now())
+  consentVersion String
+  guardianConsent Boolean
+  ethicsApprovalRef String?
+  @@map("consent_records")
 }

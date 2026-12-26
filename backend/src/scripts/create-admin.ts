@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import bcrypt from 'bcrypt';
+import { readFileSync } from 'fs';
 import prisma from '../config/database';
 
 function parseArgs(): { email?: string; password?: string; role?: string } {
@@ -31,6 +32,7 @@ function parseArgs(): { email?: string; password?: string; role?: string } {
         parsed.role = process.env.ADMIN_ROLE.trim().toUpperCase();
     }
 
+    if (args.includes('--password-stdin')) parsed.password = readFileSync(0, 'utf8').replace(/\r?\n$/, '');
     return parsed;
 }
 

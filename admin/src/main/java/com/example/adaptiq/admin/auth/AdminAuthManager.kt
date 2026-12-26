@@ -22,7 +22,16 @@ class AdminAuthManager(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
 
-    fun saveToken(token: String) {
+    val signedIn = kotlinx.coroutines.flow.MutableStateFlow(isLoggedIn())
+
+    fun saveToken(token: String, refreshToken: String?) {
+        sharedPreferences.edit().putString(KEY_ADMIN_TOKEN, token).putString("refresh_token", refreshToken).apply()
+        signedIn.value = true
+    }
+
+    fun getRefreshToken(): String? = sharedPreferences.getString("refresh_token", null)
+
+    fun updateToken(token: String) {
         sharedPreferences.edit().putString(KEY_ADMIN_TOKEN, token).apply()
     }
 
@@ -31,7 +40,8 @@ class AdminAuthManager(context: Context) {
     }
 
     fun clearToken() {
-        sharedPreferences.edit().remove(KEY_ADMIN_TOKEN).apply()
+        sharedPreferences.edit().remove(KEY_ADMIN_TOKEN).remove("refresh_token").apply()
+        signedIn.value = false
     }
 
     fun isLoggedIn(): Boolean {
@@ -42,18 +52,19 @@ class AdminAuthManager(context: Context) {
         if (BuildConfig.IS_RELEASE) {
             validateProductionEndpoint(url)
         }
+        if (url.trimEnd('/') != getServerUrl().trimEnd('/')) clearToken()
         sharedPreferences.edit().putString(KEY_SERVER_URL, url).apply()
     }
 
     fun getServerUrl(): String {
         if (BuildConfig.IS_RELEASE) {
-            return validateProductionEndpoint(BuildConfig.PROD_URL)
+            return validateProductionEndpoint(sharedPreferences.getString(KEY_SERVER_URL, null) ?: BuildConfig.PROD_URL)
         }
         val saved = sharedPreferences.getString(KEY_SERVER_URL, null)
         if (!saved.isNullOrBlank()) {
             if (!isEmulator() && saved.contains("10.0.2.2")) {
                 val upgraded = BuildConfig.DEFAULT_DEVICE_URL
-                saveServerUrl(upgraded)
+                sharedPreferences.edit().putString(KEY_SERVER_URL, upgraded).apply()
                 return upgraded
             }
             return saved

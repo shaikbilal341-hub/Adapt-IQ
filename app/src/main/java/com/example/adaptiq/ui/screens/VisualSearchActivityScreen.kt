@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.adaptiq.ui.components.*
 import com.example.adaptiq.ui.theme.*
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -37,14 +36,19 @@ fun VisualSearchActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val totalTrials = 3
-    val symbols = listOf("O", "A", "V", "X", "M", "S", "W", "K", "Z")
+    val totalTrials = LocalResearchProtocol.current.trials ?: 3
+    val alphabet = listOf("O", "A", "V", "X", "M", "S", "W", "K", "Z")
     val targetSymbols = listOf("X", "A", "M")
     var currentTrial by remember { mutableIntStateOf(1) }
     var isPractice by remember { mutableStateOf(true) }
+    val transitionScope = key(currentTrial, isPractice) { rememberCoroutineScope() }
+    var advancing by remember(currentTrial, isPractice) { mutableStateOf(false) }
+    val protocol = LocalResearchProtocol.current
+    LaunchedEffect(currentTrial, isPractice) { if (!isPractice) protocol.onTrialChanged(currentTrial) }
     var isCompleted by remember { mutableStateOf(false) }
     var trialStartTime by remember { mutableLongStateOf(0L) }
 
+    val symbols = remember(currentTrial) { alphabet.shuffled(kotlin.random.Random(319 + currentTrial)) }
     val currentTargetSymbol = targetSymbols.getOrElse((currentTrial - 1) % targetSymbols.size) {
         symbols[(currentTrial - 1) % symbols.size]
     }
@@ -52,16 +56,21 @@ fun VisualSearchActivityScreen(
 
     LaunchedEffect(currentTrial, isPractice) {
         if (!isPractice) {
-            trialStartTime = System.currentTimeMillis()
+            trialStartTime = android.os.SystemClock.elapsedRealtime()
             feedbackText = "Find and tap the letter '$currentTargetSymbol'."
         } else {
             feedbackText = "Find and tap the letter '$currentTargetSymbol' in the grid below."
         }
     }
 
-    AdaptIQScreenContainer(scrollable = false) {
+    if (!isPractice && isCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
+    AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 10 of 13: Visual Search",
+            title = "Visual Search",
             subtitle = "Locate and tap the target symbol as quickly as possible."
         )
 
@@ -103,27 +112,23 @@ fun VisualSearchActivityScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    
                     .background(SurfaceElevatedVariant, shape = RoundedCornerShape(20.dp))
                     .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
                     .padding(16.dp),
                 contentAlignment = Alignment.Center
             ) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(symbols) { symbol ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  symbols.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { symbol ->
                         Box(
                             modifier = Modifier
-                                .aspectRatio(1f)
+                                .weight(1f).heightIn(min = 54.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(SurfaceElevated)
                                 .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
-                                .clickable {
-                                    val duration = if (trialStartTime > 0) System.currentTimeMillis() - trialStartTime else 0L
+                                .clickable(enabled = !advancing) {
+                                    val duration = if (trialStartTime > 0) android.os.SystemClock.elapsedRealtime() - trialStartTime else 0L
                                     val success = symbol == currentTargetSymbol
 
                                     feedbackText = if (success) "✓ Correct Symbol Found! (${duration}ms)" else "Incorrect symbol. Try again."
@@ -140,8 +145,9 @@ fun VisualSearchActivityScreen(
                                     }
 
                                     if (success) {
-                                        MainScope().launch {
-                                            delay(800)
+                                        advancing = true
+                                        transitionScope.launch {
+                                            if (currentTrial < totalTrials) delay(220)
                                             if (currentTrial < totalTrials) {
                                                 currentTrial++
                                             } else {
@@ -159,7 +165,8 @@ fun VisualSearchActivityScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                    }
+                    } }
+                  }
                 }
             }
 
@@ -194,12 +201,9 @@ fun VisualSearchActivityScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Next Activity",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

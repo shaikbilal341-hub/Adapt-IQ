@@ -18,9 +18,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.adaptiq.ui.components.*
 import com.example.adaptiq.ui.theme.*
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Rect
 import kotlin.math.sqrt
 import kotlin.math.roundToInt
 
@@ -37,27 +39,37 @@ fun DragAndDropActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val totalTrials = 3
+    val totalTrials = LocalResearchProtocol.current.trials ?: 3
     var currentTrial by remember { mutableIntStateOf(1) }
     var isPractice by remember { mutableStateOf(true) }
+    val transitionScope = key(currentTrial, isPractice) { rememberCoroutineScope() }
+    var advancing by remember(currentTrial, isPractice) { mutableStateOf(false) }
+    val protocol = LocalResearchProtocol.current
+    LaunchedEffect(currentTrial, isPractice) { if (!isPractice) protocol.onTrialChanged(currentTrial) }
+
     var isCompleted by remember { mutableStateOf(false) }
     var trialStartTime by remember { mutableLongStateOf(0L) }
-    var feedbackText by remember { mutableStateOf("Drag the blue shape into the target box.") }
+    var feedbackText by remember { mutableStateOf("Move the tile marked “Drag Me” into the target box.") }
 
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(currentTrial, isPractice) {
         if (!isPractice) {
-            trialStartTime = System.currentTimeMillis()
+            trialStartTime = android.os.SystemClock.elapsedRealtime()
             offsetX = 0f
             offsetY = 0f
         }
     }
 
-    AdaptIQScreenContainer(scrollable = false) {
+    if (!isPractice && isCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
+    AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 7 of 13: Drag & Drop",
+            title = "Drag & Drop",
             subtitle = "Drag the object into the destination target box."
         )
 
@@ -98,89 +110,49 @@ fun DragAndDropActivityScreen(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(SurfaceElevatedVariant, shape = RoundedCornerShape(20.dp))
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                contentAlignment = Alignment.Center
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().height(256.dp).background(SurfaceElevatedVariant, RoundedCornerShape(18.dp))
+                    .padding(12.dp)
             ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    // Draggable Shape
-                    Box(
-                        modifier = Modifier
-                            .size(76.dp)
-                            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                            .background(AccentTeal, shape = RoundedCornerShape(16.dp))
-                            .border(2.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(16.dp))
-                            .pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragEnd = {
-                                        val distance = sqrt(offsetX * offsetX + offsetY * offsetY)
-                                        val duration = if (trialStartTime > 0) System.currentTimeMillis() - trialStartTime else 0L
-                                        val success = distance > 80f
-
-                                        if (success) {
-                                            feedbackText = "✓ Successfully Dropped!"
-                                            if (!isPractice) {
-                                                onLogEvent("drag", "drag_drop", "successful", currentTrial, duration, "distance=${distance.toInt()}")
-                                            }
-
-                                            MainScope().launch {
-                                                delay(800)
-                                                if (currentTrial < totalTrials) {
-                                                    currentTrial++
-                                                    offsetX = 0f
-                                                    offsetY = 0f
-                                                    feedbackText = "Drag the shape into the target box."
-                                                } else {
-                                                    isCompleted = true
-                                                }
-                                            }
-                                        } else {
-                                            feedbackText = "Not far enough. Drop inside the target box."
-                                            if (!isPractice) {
-                                                onLogEvent("drag", "drag_drop", "incorrect", currentTrial, duration, "distance=${distance.toInt()}")
-                                            }
-                                            offsetX = 0f
-                                            offsetY = 0f
-                                        }
-                                    },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        offsetX += dragAmount.x
-                                        offsetY += dragAmount.y
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val tile = 60.dp
+                val rangeX = with(density) { (maxWidth - tile).toPx().coerceAtLeast(0f) }
+                val rangeY = with(density) { (maxHeight - tile).toPx().coerceAtLeast(0f) }
+                val startX = if (currentTrial % 2 == 1) 0f else rangeX
+                val goalX = rangeX - startX
+                val tolerance = with(density) { 28.dp.toPx() }
+                val over = kotlin.math.abs(startX + offsetX - goalX) <= tolerance &&
+                    kotlin.math.abs(offsetY - rangeY) <= tolerance
+                Box(Modifier.offset { IntOffset(goalX.roundToInt(), rangeY.roundToInt()) }.size(tile)
+                    .border(3.dp, if (over) StatusSuccess else AccentBlue, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center) { Text("Drop", color = TextPrimary) }
+                Box(Modifier.offset { IntOffset((startX + offsetX).roundToInt(), offsetY.roundToInt()) }.size(tile)
+                    .background(AccentTeal, RoundedCornerShape(12.dp))
+                    .pointerInput(currentTrial, isPractice, rangeX, rangeY) {
+                        detectDragGestures(
+                            onDragCancel = { offsetX = 0f; offsetY = 0f },
+                            onDragEnd = {
+                                if (!advancing) {
+                                    val hit = kotlin.math.abs(startX + offsetX - goalX) <= tolerance &&
+                                        kotlin.math.abs(offsetY - rangeY) <= tolerance
+                                    if (!isPractice) onLogEvent("drag", "drag_drop", if (hit) "successful" else "incorrect",
+                                        currentTrial, android.os.SystemClock.elapsedRealtime() - trialStartTime,
+                                        "dx_px=${offsetX.toInt()},dy_px=${offsetY.toInt()}")
+                                    feedbackText = if (hit) "Drop registered" else "Release the tile inside the outlined square."
+                                    if (hit) {
+                                        advancing = true
+                                        if (currentTrial < totalTrials) currentTrial++ else isCompleted = true
                                     }
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("Drag Me", color = BackgroundDark, fontWeight = FontWeight.Bold)
-                    }
-
-                    // Target Box
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(90.dp)
-                            .background(SurfaceElevated, shape = RoundedCornerShape(14.dp))
-                            .border(2.dp, AccentBlue.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "TARGET DROP BOX",
-                            fontWeight = FontWeight.Bold,
-                            color = AccentBlue,
-                            letterSpacing = 1.sp
-                        )
-                    }
-                }
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            }
+                        ) { change, drag ->
+                            change.consume()
+                            offsetX = ((startX + offsetX + drag.x).coerceIn(0f, rangeX) - startX)
+                            offsetY = (offsetY + drag.y).coerceIn(0f, rangeY)
+                        }
+                    }, contentAlignment = Alignment.Center) { Text("Drag Me", color = BackgroundDark) }
             }
 
             AdaptIQSurfaceCard(
@@ -214,12 +186,9 @@ fun DragAndDropActivityScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Next Activity",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

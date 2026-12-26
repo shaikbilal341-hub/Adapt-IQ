@@ -61,8 +61,8 @@ fun AdaptIQScreenContainer(
 fun AdaptIQScreenContainer(
     modifier: Modifier = Modifier,
     scrollable: Boolean,
-    contentPadding: PaddingValues = PaddingValues(20.dp),
-    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(14.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(10.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
     Box(
@@ -114,7 +114,7 @@ fun AdaptIQPrimaryButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
-            .height(height)
+            .heightIn(min = height)
             .scale(scale),
         shape = shape,
         interactionSource = interactionSource,
@@ -173,7 +173,7 @@ fun AdaptIQSecondaryButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
-            .height(height)
+            .heightIn(min = height)
             .scale(scale)
             .border(BorderStroke(1.dp, BorderSubtle), shape),
         shape = shape,
@@ -223,7 +223,7 @@ fun AdaptIQOutlinedButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(height),
+        modifier = modifier.heightIn(min = height),
         shape = shape,
         border = BorderStroke(1.dp, if (enabled) borderColor else BorderSubtle.copy(alpha = 0.4f)),
         colors = ButtonDefaults.outlinedButtonColors(

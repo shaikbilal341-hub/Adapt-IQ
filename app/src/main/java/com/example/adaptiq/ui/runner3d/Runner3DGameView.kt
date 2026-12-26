@@ -3,9 +3,11 @@ package com.example.adaptiq.ui.runner3d
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.opengl.GLSurfaceView
-import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
@@ -35,6 +37,9 @@ import kotlin.math.abs
  */
 @Composable
 fun Runner3DGameView(
+    durationSeconds: Int,
+    practiceEnabled: Boolean,
+    difficulty: String,
     trialAttemptId: Int = 1,
     isPractice: Boolean,
     isGameRunning: Boolean,
@@ -65,29 +70,44 @@ fun Runner3DGameView(
         onBack()
     }
 
-    var statusText by remember { mutableStateOf("Swipe track: ◀ Left • Right ▶ • ▲ Jump • ▼ Slide") }
+    var statusText by remember { mutableStateOf("Follow the coin trail") }
     var actionsCount by remember { mutableIntStateOf(0) }
     var totalLatencySum by remember { mutableLongStateOf(0L) }
     var latencyEventsCount by remember { mutableIntStateOf(0) }
     var showCollisionFlash by remember { mutableStateOf(false) }
     var hudTick by remember { mutableLongStateOf(0L) }
 
-    var lastGestureTime by remember { mutableLongStateOf(0L) }
-    var lastLaneLogTime by remember { mutableLongStateOf(0L) }
 
     // Initialize the OpenGL ES 3D Renderer
-    val renderer = remember {
+    val currentPractice by rememberUpdatedState(isPractice)
+    val currentRunning by rememberUpdatedState(isGameRunning)
+    val currentAttempt by rememberUpdatedState(trialAttemptId)
+    val currentLogger by rememberUpdatedState(onLogEvent)
+    val main = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val renderer = remember(difficulty) {
         Runner3DGLRenderer(
-            onEventCollision = { obstacle ->
-                val laneName = when (obstacle.lane) {
-                    0 -> "Left"
-                    1 -> "Center"
-                    else -> "Right"
+            difficulty = difficulty,
+            resources = context.resources,
+            onWarning = { obstacle, lead ->
+                val attempt = currentAttempt
+                main.post {
+                    if (currentRunning && !currentPractice && attempt == currentAttempt)
+                        currentLogger("watch_obstacle","cue_on","observed",attempt,-1L,
+                            "id=${obstacle.obstacleId},lane=${obstacle.lane},type=${obstacle.type},active_ms=${obstacle.warningAtMs},lead_ms=${(lead*1000).toInt()}")
                 }
-                statusText = "💥 Impact with ${obstacle.type.name} in $laneName Lane!"
+            },
+            onEventCollision = { obstacle ->
+                val originatingAttempt = currentAttempt
+                main.post {
+                    if (originatingAttempt != currentAttempt) return@post
+                statusText = when (obstacle.type) {
+                    com.example.adaptiq.ui.screens.RunnerObstacleType.JUMP_HURDLE -> "Hit the log"
+                    com.example.adaptiq.ui.screens.RunnerObstacleType.SLIDE_ARCH -> "Hit the arch"
+                    com.example.adaptiq.ui.screens.RunnerObstacleType.DODGE_ROADBLOCK -> "Hit the barrier"
+                }
                 showCollisionFlash = true
-                if (!isPractice) {
-                    onLogEvent(
+                if (!currentPractice) {
+                    currentLogger(
                         when (obstacle.type.name) {
                             "JUMP_HURDLE" -> "jump"
                             "SLIDE_ARCH" -> "slide"
@@ -95,57 +115,60 @@ fun Runner3DGameView(
                         },
                         "collision",
                         "collision",
-                        trialAttemptId,
-                        -1L,
+                        currentAttempt,
+                        obstacle.reactionMs,
                         "obstacleId=${obstacle.obstacleId},type=${obstacle.type.name},lane=${obstacle.lane}"
                     )
                 }
+                }
             },
             onEventAvoided = { obstacle, latencyMs ->
-                val actionName = when (obstacle.type.name) {
+                val originatingAttempt = currentAttempt
+                main.post {
+                    if (originatingAttempt != currentAttempt) return@post
+                val actionName = if (obstacle.passedOutsideLane) "Clear lane" else when (obstacle.type.name) {
                     "JUMP_HURDLE" -> "Leaped over fallen log"
                     "SLIDE_ARCH" -> "Slid under stone arch"
                     else -> "Dodged idol monolith"
                 }
-                statusText = "✓ Successfully $actionName!"
+                statusText = actionName
 
-                if (latencyMs in 1..4000) {
+                if (latencyMs >= 0) {
                     totalLatencySum += latencyMs
                     latencyEventsCount++
                 }
 
-                if (!isPractice) {
-                    onLogEvent(
+                if (!currentPractice) {
+                    currentLogger(
                         when (obstacle.type.name) {
                             "JUMP_HURDLE" -> "jump"
                             "SLIDE_ARCH" -> "slide"
                             else -> "dodge"
                         },
-                        when (obstacle.type.name) {
+                        if (obstacle.passedOutsideLane) "clear_lane" else when (obstacle.type.name) {
                             "JUMP_HURDLE" -> "jump"
                             "SLIDE_ARCH" -> "slide"
                             else -> "lane_change"
                         },
                         "successful",
-                        trialAttemptId,
+                        currentAttempt,
                         latencyMs,
                         "obstacleId=${obstacle.obstacleId},type=${obstacle.type.name},lane=${obstacle.lane}"
                     )
                 }
+                }
             },
-            onLaneChanged = { newLane ->
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastLaneLogTime > 250L) {
-                    lastLaneLogTime = now
-                    actionsCount++
-                    val actionStr = if (newLane == 0) "swipe_left" else if (newLane == 2) "swipe_right" else "center"
-                    if (!isPractice && isGameRunning) {
-                        onLogEvent(actionStr, actionStr, "successful", trialAttemptId, -1L, "newLane=$newLane")
-                    }
+            onCoin = { id, lane ->
+                val attempt = currentAttempt
+                main.post {
+                    if (!currentPractice && attempt == currentAttempt && currentRunning)
+                        currentLogger("collect_coin","pickup","successful",attempt,-1L,"coin_id=$id,lane=$lane")
                 }
             }
         )
     }
+
+    DisposableEffect(main) { onDispose { main.removeCallbacksAndMessages(null) } }
 
     // Synchronize Renderer Lifecycle & Parameters
     LaunchedEffect(isGameRunning, isGamePaused, isPractice) {
@@ -172,18 +195,18 @@ fun Runner3DGameView(
             totalLatencySum = 0L
             latencyEventsCount = 0
             showCollisionFlash = false
-            statusText = if (isPractice) "3D Practice Run: Swipe to Dodge & Leap!" else "Trial Started: Navigate 3D Ancient Ruins!"
+            statusText = "Follow the coin trail"
         }
     }
 
     // Handle Trial Completion when 30 seconds elapse
     LaunchedEffect(isGameRunning, timeRemainingSeconds) {
-        if (!isGameRunning && timeRemainingSeconds == 0 && renderer.metersRun > 0f && trialResults == null) {
+        if (!isGameRunning && timeRemainingSeconds == 0 && trialResults == null) {
             val avgLatency = if (latencyEventsCount > 0) totalLatencySum / latencyEventsCount else -1L
             onTrialFinished(
                 GamingTrialResults(
-                    gameMode = "Runner (Temple Explorer 3D)",
-                    durationSeconds = 30.0f,
+                    gameMode = "Canopy Run",
+                    durationSeconds = durationSeconds.toFloat(),
                     score = renderer.score,
                     encountersTotal = renderer.obstaclesEncountered,
                     avoidedTotal = renderer.obstaclesAvoided,
@@ -192,7 +215,7 @@ fun Runner3DGameView(
                     averageLatencyMs = avgLatency,
                     extraMetricLabel = "Distance Run",
                     extraMetricValue = "${renderer.metersRun.toInt()} meters",
-                    completionStatus = "COMPLETED"
+                    completionStatus = "COMPLETED", metrics = "coins=${renderer.coins}"
                 )
             )
         }
@@ -210,12 +233,12 @@ fun Runner3DGameView(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0F172A))
-            .pointerInput(isGameRunning, isGamePaused) {
+            .pointerInput(isGameRunning, isGamePaused, trialAttemptId) {
                 if (isGameRunning && !isGamePaused) {
                     var dragX = 0f
                     var dragY = 0f
                     var gestureHandled = false
-                    val swipeThreshold = 38f
+                    val swipeThreshold = 18.dp.toPx()
 
                     detectDragGestures(
                         onDragStart = {
@@ -232,39 +255,26 @@ fun Runner3DGameView(
                                 val absX = abs(dragX)
                                 val absY = abs(dragY)
 
-                                if (absX >= swipeThreshold || absY >= swipeThreshold) {
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (now - lastGestureTime > 200L) {
-                                        lastGestureTime = now
-                                        gestureHandled = true
-
-                                        // Dominant Axis Decision
-                                        if (absX > absY * 1.25f) {
-                                            if (dragX > 0f) {
-                                                renderer.swipeRight()
-                                                statusText = "Switched to Right Lane ▶"
-                                            } else {
-                                                renderer.swipeLeft()
-                                                statusText = "◀ Switched to Left Lane"
-                                            }
-                                        } else if (absY > absX * 1.25f) {
-                                            if (dragY < 0f) {
-                                                renderer.jump()
-                                                actionsCount++
-                                                statusText = "▲ Leaping over low hurdle!"
-                                                if (!isPractice && isGameRunning) {
-                                                    onLogEvent("jump", "jump", "successful", trialAttemptId, -1L, "lane=${renderer.targetLane}")
-                                                }
-                                            } else {
-                                                renderer.slide()
-                                                actionsCount++
-                                                statusText = "▼ Sliding under ruined arch!"
-                                                if (!isPractice && isGameRunning) {
-                                                    onLogEvent("slide", "slide", "successful", trialAttemptId, -1L, "lane=${renderer.targetLane}")
-                                                }
-                                            }
-                                        }
+                                val horizontal = absX >= swipeThreshold && absX > absY * 1.12f
+                                val vertical = absY >= swipeThreshold && absY > absX * 1.12f
+                                if (horizontal || vertical) {
+                                    gestureHandled = true
+                                    val action = if (horizontal) {
+                                        if (dragX > 0) "swipe_right" else "swipe_left"
+                                    } else if (dragY < 0) "jump" else "slide"
+                                    val accepted = when (action) {
+                                        "swipe_left" -> renderer.swipeLeft()
+                                        "swipe_right" -> renderer.swipeRight()
+                                        "jump" -> renderer.jump()
+                                        else -> renderer.slide()
                                     }
+                                    actionsCount++
+                                    statusText = if (accepted) when(action) {
+                                        "swipe_left" -> "Lane left"; "swipe_right" -> "Lane right"
+                                        "jump" -> "Jump"; else -> "Slide"
+                                    } else "Move unavailable"
+                                    if (!isPractice) onLogEvent(action, if (accepted) action else "blocked",
+                                        if (accepted) "successful" else "incorrect",trialAttemptId,-1L,"lane=${renderer.targetLane}")
                                 }
                             }
                         }
@@ -281,137 +291,68 @@ fun Runner3DGameView(
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
                 }
             },
+            update = { view ->
+                view.renderMode = if (isGameRunning && !isGamePaused)
+                    GLSurfaceView.RENDERMODE_CONTINUOUSLY else GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                if (!isGameRunning || isGamePaused) view.requestRender()
+            },
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Fullscreen Red Collision Vignette (Only triggers upon confirmed genuine collision!)
         if (showCollisionFlash) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFFDC2626).copy(alpha = 0.45f))
-            )
+            Box(Modifier.fillMaxSize().border(5.dp, Color(0xCCFA786D)))
         }
 
-        // 3. TOP FLOATING ARCADE RESEARCH HUD
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .align(Alignment.TopCenter),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Exit button
-                OutlinedButton(
-                    onClick = onBack,
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.Black.copy(alpha = 0.65f)),
-                    border = BorderStroke(1.dp, BorderSubtle),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                ) {
-                    Text("✕ Exit", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        if (isPractice && !isGameRunning && trialResults == null) {
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(com.example.adaptiq.R.drawable.canopy_valley),
+                contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Color(0x400E1E25)))
+        }
+        if (isGameRunning && !isGamePaused) {
+            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding()
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = onBack, colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0xE61A2331))) { Text("Exit", color = TextPrimary) }
+                    Text("${if (isPractice) "Practice" else "Trial"} · ${timeRemainingSeconds}s",
+                        Modifier.background(Color(0xE61A2331), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Button(onClick = onPauseResume) { Text("Pause") }
                 }
-
-                // Practice / Official Trial Badge
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isPractice) Color(0xFFCA8A04) else Color(0xFF0D9488)
-                ) {
-                    Text(
-                        text = if (isPractice) "3D PRACTICE" else "OFFICIAL 30s TRIAL",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
-                // Monotonic Countdown Timer
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, AccentTeal)
-                ) {
-                    Text(
-                        text = if (isPractice && !isGameRunning) "PRACTICE" else "⏱️ 00:%02d".format(timeRemainingSeconds),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-
-                // Pause / Resume Button
-                if (isGameRunning) {
-                    Button(
-                        onClick = onPauseResume,
-                        colors = ButtonDefaults.buttonColors(containerColor = if (isGamePaused) Color(0xFF16A34A) else Color(0xFF334155)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(if (isGamePaused) "▶ Resume" else "⏸ Pause", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Surface(shape = RoundedCornerShape(10.dp), color = Color(0xDD182330)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 3.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        hudTick
+                        Text("${renderer.metersRun.toInt()} m  ·  ${renderer.coins} coins  ·  ${renderer.score} pts",
+                            style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                        val hazard = renderer.upcoming
+                        val cue = if (hazard == null) statusText else {
+                            val lane = when (hazard.lane) { 0 -> "Left"; 1 -> "Middle"; else -> "Right" }
+                            val action = when (hazard.type) {
+                                com.example.adaptiq.ui.screens.RunnerObstacleType.JUMP_HURDLE -> "Log"
+                                com.example.adaptiq.ui.screens.RunnerObstacleType.SLIDE_ARCH -> "Arch"
+                                com.example.adaptiq.ui.screens.RunnerObstacleType.DODGE_ROADBLOCK -> "Barrier"
+                            }
+                            "$lane lane · $action · ${hazard.secondsLeft}s"
+                        }
+                        if (hazard != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 2.dp)) {
+                                for (lane in 0..2) {
+                                    val fill = if (lane == hazard.lane) Color(0xFFFFBC78) else Color(0xFF465767)
+                                    Box(Modifier.size(width=27.dp,height=4.dp).background(fill, RoundedCornerShape(2.dp)))
+                                }
+                            }
+                        }
+                        Text(cue, style = MaterialTheme.typography.labelMedium, color = if (hazard != null) Color(0xFFFFD29A) else AccentTeal)
                     }
                 }
             }
-
-            // Stats Pill Row (Score, Avoided, Collisions, Meters)
-            val currentScore = if (hudTick >= 0) renderer.score else 0
-            val currentMeters = renderer.metersRun.toInt()
-            val currentAvoided = renderer.obstaclesAvoided
-            val currentCollided = renderer.obstaclesCollided
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.Black.copy(alpha = 0.70f),
-                    border = BorderStroke(1.dp, BorderSubtle)
-                ) {
-                    Text(
-                        text = "Score: $currentScore • ${currentMeters}m",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.Black.copy(alpha = 0.70f),
-                    border = BorderStroke(1.dp, BorderSubtle)
-                ) {
-                    Text(
-                        text = "✓ Avoided: $currentAvoided  💥 Collisions: $currentCollided",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        color = if (currentCollided > 0) Color(0xFFFCA5A5) else Color(0xFF86EFAC),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            // Real-Time Gesture & Navigation Feedback Pill
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color.Black.copy(alpha = 0.65f),
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            ) {
-                Text(
-                    text = statusText,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                    color = AccentTeal,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
         }
-
         // 4. PRACTICE LAUNCH OVERLAY
         if (isPractice && !isGameRunning && trialResults == null) {
             AdaptIQSurfaceCard(
@@ -428,13 +369,13 @@ fun Runner3DGameView(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "🏛️ Temple Explorer 3D",
+                        text = "Canopy Run",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
                     Text(
-                        text = "True 3D endless runner in ancient ruins.\n• Swipe Left / Right to change lanes\n• Swipe Up to leap over fallen logs\n• Swipe Down to slide under ruined stone arches",
+                        text = "Watch the lane warning. Jump logs, slide under arches, and change lanes around barriers. Swipe left or right, up to jump, or down to slide.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                         textAlign = TextAlign.Center
@@ -446,7 +387,7 @@ fun Runner3DGameView(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        AdaptIQOutlinedButton(
+                        if (practiceEnabled) AdaptIQOutlinedButton(
                             text = "Practice Run",
                             onClick = onStartPractice,
                             modifier = Modifier.weight(1f),
@@ -455,7 +396,7 @@ fun Runner3DGameView(
                         )
 
                         AdaptIQPrimaryButton(
-                            text = "Start Official 30s",
+                            text = "Start",
                             onClick = onStartOfficialTrial,
                             modifier = Modifier.weight(1f)
                         )
@@ -512,17 +453,17 @@ fun Runner3DGameView(
                 borderColor = StatusSuccess
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "✓ 30-Second Trial Completed",
+                        text = "Trial completed",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = StatusSuccess
                     )
                     Text(
-                        text = "Status: ${res.completionStatus} • Active Duration: 30.00s",
+                        text = "Status: ${res.completionStatus} • Active time: ${res.durationSeconds.toInt()}s",
                         fontWeight = FontWeight.SemiBold,
                         color = AccentTeal,
                         fontSize = 12.sp
@@ -564,7 +505,7 @@ fun Runner3DGameView(
                     )
 
                     AdaptIQOutlinedButton(
-                        text = "Retry 30-Second Scored Trial",
+                        text = "Start scored trial",
                         onClick = onStartOfficialTrial,
                         modifier = Modifier.fillMaxWidth(),
                         borderColor = BorderSubtle,

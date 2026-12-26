@@ -30,20 +30,29 @@ import kotlin.math.sqrt
  *   flickering fire braziers, distant stepped pyramids, and rainforest banyan trees.
  * - Distinguishable 3D obstacles: Fallen mossy logs (jump), ruined stone arches (slide),
  *   and giant Aztec idol totems (dodge).
- * - Calibrated fair reaction speeds (2.8s visible approach) with zero false-collision detection.
+ * Obstacles travel with the road and announce their lane before contact.
  */
+data class RunnerWarning(val lane: Int, val type: RunnerObstacleType, val secondsLeft: Int)
+
 class Runner3DGLRenderer(
     var isPractice: Boolean = false,
+    val difficulty: String = "STANDARD",
     val onEventCollision: (obstacle: RunnerObstacle) -> Unit = {},
     val onEventAvoided: (obstacle: RunnerObstacle, latencyMs: Long) -> Unit = { _, _ -> },
-    val onLaneChanged: (newLane: Int) -> Unit = {}
+    val onCoin: (id: Int, lane: Int) -> Unit = { _, _ -> },
+    private val resources: android.content.res.Resources? = null,
+    private val onWarning: (RunnerObstacle, Float) -> Unit = { _, _ -> }
 ) : GLSurfaceView.Renderer {
 
     // Gameplay & Kinematics State
-    var isRunning = false
-    var isPaused = false
+    @Volatile var isRunning = false
+    @Volatile var isPaused = false
+        @Synchronized set(value) {
+            if (field != value) lastFrameTimeNanos = 0L
+            field = value
+        }
 
-    var targetLane = 1 // 0: Left, 1: Center, 2: Right
+    @Volatile var targetLane = 1 // 0: Left, 1: Center, 2: Right
         private set
     var currentLaneX = 0.0f
         private set
@@ -62,32 +71,44 @@ class Runner3DGLRenderer(
     var playerActionState = RunnerActionState.RUNNING
         private set
 
-    // Speed & Timing: Fair calibrated Temple Run pace
-    var runningSpeed = 10.0f // 10 meters per second forward velocity
-        private set
-    private val spawnDistance = 28.0f // Obstacles spawn 28 meters ahead
-    private val approachTime = 2.8f // 2.8 seconds from horizon to player collision zone
+    val runningSpeed = when (difficulty) { "EASY" -> 9f; "HARD" -> 11f; else -> 10f }
+    val spawnDistance = 72f
+    val warningSeconds = when (difficulty) { "EASY" -> 4.8f; "HARD" -> 3.6f; else -> 4.2f }
+    // Geometry and collision timing both advance at the track's world speed.
+    private val approachTime = spawnDistance / runningSpeed
 
-    var metersRun = 0.0f
+    @Volatile var metersRun = 0.0f
         private set
-    var score = 0
+    @Volatile var score = 0
         private set
-    var obstaclesEncountered = 0
+    @Volatile var obstaclesEncountered = 0
         private set
-    var obstaclesAvoided = 0
+    @Volatile var obstaclesAvoided = 0
         private set
-    var obstaclesCollided = 0
+    @Volatile var obstaclesCollided = 0
         private set
 
     var collisionFlash = false
     var collisionFlashTime = 0L
 
     val activeObstacles = mutableListOf<RunnerObstacle>()
-    private var lastObstacleSpawnTime = 0L
-    private val rng = Random()
+    private var untilSpawn = 0f
+    private var obstacleSequence = 0
+    private var elapsedPlaySeconds = 0.0
+    private val rng = Random(7319L)
 
     // 3D Animation & Camera State
+    @Volatile var coins = 0
+        private set
+    @Volatile var upcoming: RunnerWarning? = null
+        private set
+    private var nextCoin = 0
+    private var cameraX = 0f
+    private var poseSlide = 0f
+    private var fastDrop = false
+    private val bodyRoot = FloatArray(16)
     private var runCycle = 0.0f
+    private var environmentScroll = 0f
     private var worldScrollZ = 0.0f
     private var lastFrameTimeNanos = 0L
 
@@ -99,7 +120,7 @@ class Runner3DGLRenderer(
     private val tempMatrix = FloatArray(16)
 
     private val lightPos = floatArrayOf(8.0f, 18.0f, -10.0f)
-    private val fogColor = floatArrayOf(0.10f, 0.18f, 0.15f, 1.0f) // Warm jungle ruins mist
+    private val fogColor = floatArrayOf(.63f, .69f, .61f, 1.0f) // Warm jungle ruins mist
 
     // OpenGL Handles
     private var programHandle = 0
@@ -119,6 +140,8 @@ class Runner3DGLRenderer(
     val textureManager = Runner3DTextureManager()
 
     // Meshes: Track & Environment
+    private var valleyMesh: GLMesh? = null
+    private var woodlandFloor: GLMesh? = null
     private var roadChunkMesh: GLMesh? = null
     private var curbMesh: GLMesh? = null
     private var balustradeMesh: GLMesh? = null
@@ -156,6 +179,11 @@ class Runner3DGLRenderer(
     private var archPillarMesh: GLMesh? = null
     private var archBeamMesh: GLMesh? = null
     private var archGlyphMesh: GLMesh? = null
+    private var guideStrip: GLMesh? = null
+    private var packTrim: GLMesh? = null
+    private var palmMesh: GLMesh? = null
+    private var warningPlaque: GLMesh? = null
+    private var logBand: GLMesh? = null
     private var totemObstacleMesh: GLMesh? = null
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -166,9 +194,10 @@ class Runner3DGLRenderer(
         GLES20.glCullFace(GLES20.GL_BACK)
 
         initShaders()
-        textureManager.initTextures()
+        listOf(aPositionHandle, aNormalHandle, aColorHandle, aTexCoordHandle).forEach { GLES20.glEnableVertexAttribArray(it) }
+        textureManager.initTextures(requireNotNull(resources))
         buildMeshes()
-        lastFrameTimeNanos = System.nanoTime()
+        lastFrameTimeNanos = 0L
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -178,16 +207,22 @@ class Runner3DGLRenderer(
         Matrix.perspectiveM(projectionMatrix, 0, 55.0f, aspect, 0.4f, 160.0f)
     }
 
+    @Synchronized
     override fun onDrawFrame(gl: GL10?) {
         val now = System.nanoTime()
         val deltaSeconds = if (lastFrameTimeNanos > 0L) {
-            ((now - lastFrameTimeNanos) / 1_000_000_000.0f).coerceIn(0.001f, 0.05f)
+            ((now - lastFrameTimeNanos) / 1_000_000_000.0f).coerceIn(0f, 0.15f)
         } else {
             0.016f
         }
         lastFrameTimeNanos = now
 
-        updateSimulation(deltaSeconds)
+        var remaining = deltaSeconds
+        while (remaining > 0f) {
+            val step = min(remaining, 1f / 90f)
+            updateSimulation(step)
+            remaining -= step
+        }
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         GLES20.glUseProgram(programHandle)
@@ -197,22 +232,30 @@ class Runner3DGLRenderer(
         GLES20.glUniform4fv(uFogColorHandle, 1, fogColor, 0)
 
         // Third-Person Behind-and-Above Chase Camera (Temple Run Perspective)
-        val camX = currentLaneX * 0.40f
-        val camY = 2.85f
-        val camZ = -4.60f
+        val camX = cameraX * .42f
+        val camY = 2.85f + playerY.coerceAtLeast(0f) * .10f
+        val camZ = -5.55f
 
-        val lookX = currentLaneX * 0.65f
-        val lookY = 1.40f
+        val lookX = cameraX * .64f
+        val lookY = 1.28f
         val lookZ = 12.0f
 
         Matrix.setLookAtM(viewMatrix, 0, camX, camY, camZ, lookX, lookY, lookZ, 0f, 1f, 0f)
         GLES20.glUniform3f(uCameraPosHandle, camX, camY, camZ)
 
+        Matrix.multiplyMM(tempMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(uTextureHandle, 0)
+        boundTexture = -1
+
         // 1. Draw Infinite Procedural Stone Highway with Gold Runes
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, 0f, 15f, 112f)
+        drawMesh(valleyMesh, modelMatrix, textureManager.valleyTextureId)
         renderTrack(worldScrollZ)
 
         // 2. Draw Ancient Rainforest Ruins (Pillars, Pyramids, Fire Braziers, Canopy Trees)
-        renderEnvironment(worldScrollZ)
+        renderEnvironment(environmentScroll)
 
         // 3. Draw Approaching 3D Obstacles with Distinct Silhouettes
         renderObstacles()
@@ -221,27 +264,33 @@ class Runner3DGLRenderer(
         renderCharacter()
     }
 
-    private fun updateSimulation(dt: Float) {
+    internal fun updateSimulation(dt: Float) {
         if (!isRunning || isPaused) return
 
         // 1. Forward World Progression
+        environmentScroll = (environmentScroll + runningSpeed * dt) % 84f
         worldScrollZ = (worldScrollZ + runningSpeed * dt) % 16.0f
+        val previous = (metersRun * 2.5f).toInt()
         metersRun += runningSpeed * dt
-        score += (runningSpeed * dt * 2.5f).toInt()
+        score += (metersRun * 2.5f).toInt() - previous
         runCycle += dt * 11.0f
 
         // 2. Smooth Lateral Lane Movement
         val targetX = (1 - targetLane) * 1.8f
-        currentLaneX += (targetX - currentLaneX) * (12.0f * dt).coerceAtMost(1.0f)
+        currentLaneX += (targetX - currentLaneX) * (1f - kotlin.math.exp(-15f * dt))
+        cameraX += (currentLaneX-cameraX) * (1f-kotlin.math.exp(-7f*dt))
 
         // 3. Action State Kinematics
         if (isJumping) {
-            jumpProgress += dt * 1.35f // ~0.74 second total jump duration
+            jumpProgress += dt * (if (fastDrop) 4.8f else 1.35f) // ~0.74 second total jump duration
             if (jumpProgress >= 1.0f) {
                 isJumping = false
                 jumpProgress = 0f
                 playerY = 0f
-                playerActionState = RunnerActionState.RUNNING
+                isSliding = fastDrop
+                slideProgress = 0f
+                fastDrop = false
+                playerActionState = if (isSliding) RunnerActionState.SLIDING else RunnerActionState.RUNNING
             } else {
                 playerY = sin(jumpProgress * Math.PI.toFloat()) * 1.55f
                 playerActionState = RunnerActionState.JUMPING
@@ -262,16 +311,28 @@ class Runner3DGLRenderer(
             playerActionState = RunnerActionState.RUNNING
         }
 
+        poseSlide += ((if (isSliding) 1f else 0f) - poseSlide) * (1f-kotlin.math.exp(-19f*dt))
+        while (coinMetres(nextCoin) <= metersRun) {
+            val lane = coinLane(nextCoin)
+            if (kotlin.math.abs(currentLaneX - (1-lane)*1.8f) < .62f && playerY < 1.05f) {
+                coins++
+                score += 5
+                onCoin(nextCoin,lane)
+            }
+            nextCoin++
+        }
+
         // Reset collision flash after 250ms
         if (collisionFlash && SystemClock.elapsedRealtime() - collisionFlashTime > 250) {
             collisionFlash = false
         }
 
-        // 4. Spawn Obstacles at Predictable, Fair Intervals (2.8 - 3.6 seconds)
-        val nowMs = SystemClock.elapsedRealtime()
-        val spawnIntervalMs = 3000L + (rng.nextFloat() * 800L).toLong()
-        if (nowMs - lastObstacleSpawnTime >= spawnIntervalMs) {
-            lastObstacleSpawnTime = nowMs
+        // Keep a response window and a short recovery interval between consecutive cues.
+        elapsedPlaySeconds += dt.toDouble()
+        val nowMs = (elapsedPlaySeconds * 1000).toLong()
+        untilSpawn -= dt
+        if (untilSpawn <= 0f) {
+            untilSpawn += warningSeconds + .9f + rng.nextFloat() * .6f
             val lane = rng.nextInt(3)
             val type = when (rng.nextInt(3)) {
                 0 -> RunnerObstacleType.JUMP_HURDLE
@@ -280,7 +341,7 @@ class Runner3DGLRenderer(
             }
             activeObstacles.add(
                 RunnerObstacle(
-                    obstacleId = rng.nextInt(100000),
+                    obstacleId = ++obstacleSequence,
                     lane = lane,
                     type = type,
                     depth = 0.0f,
@@ -290,10 +351,10 @@ class Runner3DGLRenderer(
                     isAvoided = false
                 )
             )
-            obstaclesEncountered++
         }
 
         // 5. Update Approaching Obstacles with Frame-Rate Independent Velocity
+        var nextWarning: RunnerObstacle? = null
         val iterator = activeObstacles.iterator()
         while (iterator.hasNext()) {
             val obs = iterator.next()
@@ -302,82 +363,110 @@ class Runner3DGLRenderer(
             val obsX = (1 - obs.lane) * 1.8f
             val charX = currentLaneX
 
-            // Precise Collision Evaluation Window: Only at player intersection depth
-            if (!obs.evaluated && obs.depth in 0.94f..1.04f) {
-                val inLane = kotlin.math.abs(charX - obsX) < 0.65f
-
-                if (inLane) {
-                    val avoided = when (obs.type) {
-                        RunnerObstacleType.JUMP_HURDLE -> isJumping && playerY > 0.45f
-                        RunnerObstacleType.SLIDE_ARCH -> isSliding
-                        RunnerObstacleType.DODGE_ROADBLOCK -> false
-                    }
-
-                    obs.evaluated = true
-                    if (avoided) {
-                        obs.isAvoided = true
-                        obstaclesAvoided++
-                        score += 50
-                        val latency = SystemClock.elapsedRealtime() - obs.onsetElapsedRealtime
-                        onEventAvoided(obs, latency)
-                    } else {
-                        obs.hasCollided = true
-                        obstaclesCollided++
-                        collisionFlash = true
-                        collisionFlashTime = SystemClock.elapsedRealtime()
-                        onEventCollision(obs)
-                    }
-                }
-            } else if (!obs.evaluated && obs.depth > 1.04f) {
-                // Obstacle passed cleanly in another lane or was successfully navigated
+            val secondsToContact = (1f - obs.depth) * approachTime
+            if (obs.warningAtMs < 0 && secondsToContact <= warningSeconds) {
+                obs.warningAtMs = nowMs
+                onWarning(obs, secondsToContact)
+            }
+            if (!obs.evaluated && obs.depth >= 1f) {
+                obstaclesEncountered++
                 obs.evaluated = true
-                obs.isAvoided = true
-                if (kotlin.math.abs(charX - obsX) >= 0.65f) {
+                obs.passedOutsideLane = kotlin.math.abs(charX - obsX) >= .65f
+                val clear = obs.passedOutsideLane || when (obs.type) {
+                    RunnerObstacleType.JUMP_HURDLE -> isJumping && playerY > .45f
+                    RunnerObstacleType.SLIDE_ARCH -> isSliding
+                    RunnerObstacleType.DODGE_ROADBLOCK -> false
+                }
+                if (clear) {
+                    obs.isAvoided = true
                     obstaclesAvoided++
                     score += 50
-                    val latency = SystemClock.elapsedRealtime() - obs.onsetElapsedRealtime
-                    onEventAvoided(obs, latency)
+                    onEventAvoided(obs, obs.reactionMs)
+                } else {
+                    obs.hasCollided = true
+                    obstaclesCollided++
+                    collisionFlash = true
+                    collisionFlashTime = SystemClock.elapsedRealtime()
+                    onEventCollision(obs)
                 }
-            } else if (obs.depth > 1.15f) {
-                // Obstacle has cleanly passed behind the camera
-                iterator.remove()
             }
+            if (!obs.evaluated && obs.warningAtMs >= 0 && nextWarning == null) nextWarning = obs
+            if ((obs.depth-1f)*spawnDistance > 6f) iterator.remove()
+        }
+        val next = nextWarning
+        if (next == null) upcoming = null else {
+            val seconds = kotlin.math.ceil((1f-next.depth)*approachTime).toInt()
+            val prior = upcoming
+            if (prior?.lane != next.lane || prior.type != next.type || prior.secondsLeft != seconds)
+                upcoming = RunnerWarning(next.lane, next.type, seconds)
         }
     }
+
+    private fun coinMetres(id: Int) = 10f + (id / 3) * 16f + (id % 3) * 2.3f
+    private fun coinLane(id: Int) = when ((id/3)%4) { 1 -> 0; 3 -> 2; else -> 1 }
 
     // Input Gesture Handlers
-    fun swipeLeft() {
-        if (targetLane > 0) {
-            targetLane--
-            onLaneChanged(targetLane)
-        }
+    private fun recordReaction(type: RunnerObstacleType? = null) {
+        val obstacle = activeObstacles.firstOrNull {
+            !it.evaluated && it.warningAtMs >= 0 && it.lane == targetLane && it.reactionMs < 0 && (type == null || it.type == type)
+        } ?: return
+        obstacle.reactionMs = (elapsedPlaySeconds * 1000).toLong() - obstacle.warningAtMs
     }
 
-    fun swipeRight() {
-        if (targetLane < 2) {
-            targetLane++
-            onLaneChanged(targetLane)
-        }
+    @Synchronized
+    fun swipeLeft(): Boolean {
+        if (targetLane == 0) return false
+        recordReaction()
+        targetLane--
+        return true
     }
 
-    fun jump() {
-        if (!isJumping && !isSliding) {
-            isJumping = true
-            jumpProgress = 0f
-            playerActionState = RunnerActionState.JUMPING
-        }
+    @Synchronized
+    fun swipeRight(): Boolean {
+        if (targetLane == 2) return false
+        recordReaction()
+        targetLane++
+        return true
     }
 
-    fun slide() {
-        if (!isSliding && !isJumping) {
+    @Synchronized
+    fun jump(): Boolean {
+        if (isJumping) return false
+        recordReaction(RunnerObstacleType.JUMP_HURDLE)
+        isSliding = false
+        isJumping = true
+        fastDrop = false
+        jumpProgress = 0f
+        playerActionState = RunnerActionState.JUMPING
+        return true
+    }
+
+    @Synchronized
+    fun slide(): Boolean {
+        if (isSliding || fastDrop) return false
+        recordReaction(RunnerObstacleType.SLIDE_ARCH)
+        if (isJumping) {
+            // Mirror the jump phase so a downward swipe descends immediately without teleporting.
+            jumpProgress = max(jumpProgress, 1f-jumpProgress)
+            fastDrop = true
+        } else {
             isSliding = true
             slideProgress = 0f
             playerActionState = RunnerActionState.SLIDING
         }
+        return true
     }
 
+    @Synchronized
     fun resetTrial() {
+        lastFrameTimeNanos = 0L
         activeObstacles.clear()
+        nextCoin = 0
+        coins = 0
+        upcoming = null
+        poseSlide = 0f
+        fastDrop = false
+        cameraX = 0f
         targetLane = 1
         currentLaneX = 0f
         playerY = 0f
@@ -391,7 +480,14 @@ class Runner3DGLRenderer(
         obstaclesAvoided = 0
         obstaclesCollided = 0
         collisionFlash = false
-        lastObstacleSpawnTime = SystemClock.elapsedRealtime()
+        untilSpawn = 0f
+        rng.setSeed(7319L)
+        obstacleSequence = 0
+        elapsedPlaySeconds = 0.0
+        runCycle = 0f
+        environmentScroll = 0f
+        worldScrollZ = 0f
+        playerActionState = RunnerActionState.RUNNING
     }
 
     // =========================================================================
@@ -404,6 +500,10 @@ class Runner3DGLRenderer(
 
         for (i in -1 until numChunks) {
             val zPos = i * chunkLength - scrollZ
+
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, 0f, -.15f, zPos + chunkLength / 2f)
+            drawMesh(woodlandFloor, modelMatrix, textureManager.floorTextureId)
 
             // 1. Textured Stone Highway Slab (3 Lanes x 1.8m = 5.4m wide)
             Matrix.setIdentityM(modelMatrix, 0)
@@ -430,11 +530,11 @@ class Runner3DGLRenderer(
 
             // 4. Carved Amber Rune Lane Divider Strips
             Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, -0.90f, 0.02f, zPos + chunkLength / 2f)
+            Matrix.translateM(modelMatrix, 0, -0.90f, 0.113f, zPos + chunkLength / 2f)
             drawMesh(runeLineMesh, modelMatrix, 0)
 
             Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, 0.90f, 0.02f, zPos + chunkLength / 2f)
+            Matrix.translateM(modelMatrix, 0, 0.90f, 0.113f, zPos + chunkLength / 2f)
             drawMesh(runeLineMesh, modelMatrix, 0)
         }
     }
@@ -444,17 +544,21 @@ class Runner3DGLRenderer(
         val numDecor = 7
 
         for (i in -1 until numDecor) {
-            val zPos = i * spacing - (scrollZ * 0.75f)
+            val zPos = i * spacing - scrollZ % spacing
+            val segment = i + (scrollZ / spacing).toInt()
 
-            // Left & Right Ancient Mayan Pillars with Carved Glyphs
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, -4.0f, 2.1f, zPos)
-            drawMesh(pillarMesh, modelMatrix, textureManager.pillarTextureId)
+            if (Math.floorMod(segment, 3) != 1) {
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, -5.1f, 1.85f, zPos)
+                Matrix.scaleM(modelMatrix, 0, 1f, .88f, 1f)
+                drawMesh(pillarMesh, modelMatrix, textureManager.pillarTextureId)
 
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, 4.0f, 2.1f, zPos + spacing * 0.5f)
-            drawMesh(pillarMesh, modelMatrix, textureManager.pillarTextureId)
-
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, 5.4f, 1.38f, zPos+4.5f)
+                Matrix.scaleM(modelMatrix, 0, 1.2f, .65f, 1.2f)
+                drawMesh(pillarMesh, modelMatrix, textureManager.pillarTextureId)
+            }
+            if (zPos < 45f) {
             // Ancient Stone Fire Braziers with Flickering Flames
             val brazierZ = zPos + spacing * 0.25f
             Matrix.setIdentityM(modelMatrix, 0)
@@ -464,46 +568,62 @@ class Runner3DGLRenderer(
             drawMesh(brazierBowlMesh, modelMatrix, 0)
 
             // Animated Flame Billboard (Face the camera)
-            val flameFlicker = 1.0f + sin(runCycle * 4.0f + i) * 0.15f
+            val flameFlicker = 1.0f + sin(runCycle * 4.0f + segment) * 0.15f
             Matrix.translateM(modelMatrix, 0, 0f, 0.45f, 0f)
             Matrix.scaleM(modelMatrix, 0, flameFlicker, flameFlicker, 1.0f)
             GLES20.glEnable(GLES20.GL_BLEND)
             GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE)
             drawMesh(flameBillboardMesh, modelMatrix, textureManager.fireTextureId)
             GLES20.glDisable(GLES20.GL_BLEND)
+            }
 
+            // Reduce sub-pixel detail in the far field.
             // Distant Stepped Mayan Pyramids
-            if (i % 2 == 0) {
+            if (segment % 2 == 0) {
                 Matrix.setIdentityM(modelMatrix, 0)
-                Matrix.translateM(modelMatrix, 0, -22.0f, 7.0f, zPos + 12f)
+                Matrix.translateM(modelMatrix, 0, -19.0f, 0f, zPos + 12f)
                 drawMesh(pyramidMesh, modelMatrix, textureManager.pillarTextureId)
 
                 Matrix.setIdentityM(modelMatrix, 0)
-                Matrix.translateM(modelMatrix, 0, 24.0f, 7.0f, zPos + 22f)
+                Matrix.translateM(modelMatrix, 0, 21.0f, 0f, zPos + 22f)
                 drawMesh(pyramidMesh, modelMatrix, textureManager.pillarTextureId)
             }
 
-            // Rainforest Canopy Trees
+            for (side in -1..1 step 2) {
+                val variety = Math.floorMod(segment*5 + side*2, 6)
+                val palm = variety % 2 == 0
+                val treeHeight = if (palm) .76f else .86f + .07f*variety
+                val x = side * (7.4f + .85f*variety)
+                val z = zPos + if (side < 0) 2f else 8f
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, x, treeHeight*4.2f, z)
+                Matrix.scaleM(modelMatrix, 0, if (palm) .42f else .75f, treeHeight, if (palm) .42f else .75f)
+                drawMesh(treeTrunkMesh, modelMatrix, textureManager.barkTextureId)
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, x, treeHeight*8.3f, z)
+                Matrix.rotateM(modelMatrix, 0, variety*53f, 0f,1f,0f)
+                val crownScale = if (palm) 3.5f else .87f
+                Matrix.scaleM(modelMatrix,0,crownScale,crownScale,crownScale)
+                drawMesh(if (palm) palmMesh else treeFoliageMesh, modelMatrix, 0)
+                if (zPos < 53f) {
+                    Matrix.setIdentityM(modelMatrix,0)
+                    Matrix.translateM(modelMatrix,0,side*(3.85f + .19f*variety),.04f,z+3f)
+                    Matrix.rotateM(modelMatrix,0,variety*47f,0f,1f,0f)
+                    Matrix.scaleM(modelMatrix,0,1.18f,1.75f,1.18f)
+                    drawMesh(palmMesh,modelMatrix,0)
+                }
+            }
+        }
+        // Each visible coin is the same item the simulation tests at the player plane.
+        var id = nextCoin
+        while (coinMetres(id)-metersRun < 48f) {
+            val z = coinMetres(id)-metersRun
             Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, -8.5f, 4.2f, zPos + 4f)
-            drawMesh(treeTrunkMesh, modelMatrix, textureManager.barkTextureId)
-            Matrix.translateM(modelMatrix, 0, 0f, 5.0f, 0f)
-            drawMesh(treeFoliageMesh, modelMatrix, 0)
-
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, 9.0f, 4.2f, zPos + 9f)
-            drawMesh(treeTrunkMesh, modelMatrix, textureManager.barkTextureId)
-            Matrix.translateM(modelMatrix, 0, 0f, 5.0f, 0f)
-            drawMesh(treeFoliageMesh, modelMatrix, 0)
-
-            // Floating Spinning Golden Temple Coins
-            val coinZ = zPos + spacing * 0.7f
-            val coinLaneX = (if (i % 3 == 0) 0 else if (i % 3 == 1) 1 else -1) * 1.8f
-            Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, coinLaneX, 0.55f + sin(runCycle * 2.0f + i) * 0.08f, coinZ)
-            Matrix.rotateM(modelMatrix, 0, runCycle * 90f, 0f, 1f, 0f) // Spin around vertical Y-axis
-            Matrix.rotateM(modelMatrix, 0, 90f, 1f, 0f, 0f) // Orient disk face upright
-            drawMesh(coinMesh, modelMatrix, textureManager.coinTextureId)
+            Matrix.translateM(modelMatrix,0,(1-coinLane(id))*1.8f,.81f + sin(runCycle+id)*.06f,z)
+            Matrix.rotateM(modelMatrix,0,runCycle*16f+id*28f,0f,1f,0f)
+            Matrix.rotateM(modelMatrix,0,90f,1f,0f,0f)
+            drawMesh(coinMesh,modelMatrix,textureManager.coinTextureId)
+            id++
         }
     }
 
@@ -512,6 +632,22 @@ class Runner3DGLRenderer(
             val obsZ = spawnDistance * (1.0f - obs.depth)
             val obsX = (1 - obs.lane) * 1.8f
 
+            // Reflective approach marks give each obstacle a footprint before its silhouette gets large.
+            for (n in 1..3) {
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, obsX, .126f, obsZ - 1.4f*n)
+                Matrix.scaleM(modelMatrix, 0, 1f - n*.12f, 1f, 1f)
+                drawMesh(guideStrip, modelMatrix, 0)
+            }
+            // The signs are attached to the hazard and have different shapes as well as colors.
+            val signHeight = when (obs.type) {
+                RunnerObstacleType.JUMP_HURDLE -> .88f
+                RunnerObstacleType.SLIDE_ARCH -> 1.55f
+                RunnerObstacleType.DODGE_ROADBLOCK -> 2.03f
+            }
+            Matrix.setIdentityM(modelMatrix,0)
+            Matrix.translateM(modelMatrix,0,obsX,signHeight,obsZ-.65f)
+            drawMesh(warningPlaque,modelMatrix,textureManager.signFor(obs.type))
             when (obs.type) {
                 RunnerObstacleType.JUMP_HURDLE -> {
                     // Fallen Mossy Tree Trunk Log across lane (Hurdle: Leap over!)
@@ -519,20 +655,26 @@ class Runner3DGLRenderer(
                     Matrix.translateM(modelMatrix, 0, obsX, 0.35f, obsZ)
                     Matrix.rotateM(modelMatrix, 0, 90f, 0f, 0f, 1f) // Lay log horizontally across lane
                     drawMesh(logObstacleMesh, modelMatrix, textureManager.barkTextureId)
+                    for (side in -1..1 step 2) {
+                        Matrix.setIdentityM(modelMatrix,0)
+                        Matrix.translateM(modelMatrix,0,obsX+side*.60f,.35f,obsZ)
+                        Matrix.rotateM(modelMatrix,0,90f,0f,0f,1f)
+                        drawMesh(logBand,modelMatrix,0)
+                    }
                 }
                 RunnerObstacleType.SLIDE_ARCH -> {
                     // Ancient Ruined Stone Archway with Glowing Golden Glyphs (Overhead: Slide under!)
                     Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, obsX - 0.90f, 1.4f, obsZ)
+                    Matrix.translateM(modelMatrix, 0, obsX - 0.90f, .88f, obsZ)
                     drawMesh(archPillarMesh, modelMatrix, textureManager.pillarTextureId)
 
                     Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, obsX + 0.90f, 1.4f, obsZ)
+                    Matrix.translateM(modelMatrix, 0, obsX + 0.90f, .88f, obsZ)
                     drawMesh(archPillarMesh, modelMatrix, textureManager.pillarTextureId)
 
-                    // Overhead lintel beam (Clearance 1.40m)
+                    // Overhead lintel beam (1.23 m of clearance)
                     Matrix.setIdentityM(modelMatrix, 0)
-                    Matrix.translateM(modelMatrix, 0, obsX, 2.35f, obsZ)
+                    Matrix.translateM(modelMatrix, 0, obsX, 1.48f, obsZ)
                     drawMesh(archBeamMesh, modelMatrix, textureManager.pillarTextureId)
 
                     // Front Lintel Inscription with glowing glyphs
@@ -554,7 +696,7 @@ class Runner3DGLRenderer(
         val charX = currentLaneX
         // Torso vertical bounce during running stride
         val strideBob = if (!isJumping && !isSliding) sin(runCycle * 2.0f) * 0.04f else 0.0f
-        val charY = playerY + 0.92f + strideBob
+        val charY = playerY + 1.08f + strideBob
 
         // Dynamic Lateral Banking Roll Angle during lane transitions
         val bankingAngle = (1 - targetLane - (currentLaneX / 1.8f)) * -16.0f
@@ -568,23 +710,22 @@ class Runner3DGLRenderer(
             1.0f
         }
         Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, charX, 0.02f, charZ)
+        Matrix.translateM(modelMatrix, 0, charX, 0.124f, charZ)
         Matrix.scaleM(modelMatrix, 0, shadowScale, 1.0f, shadowScale)
-        drawMesh(charShadowMesh, modelMatrix, 0)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA,GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        Matrix.rotateM(modelMatrix, 0, 90f, 1f, 0f, 0f)
+        drawMesh(charShadowMesh, modelMatrix, textureManager.shadowTextureId)
+        GLES20.glDisable(GLES20.GL_BLEND)
 
         // 2. Character Root Transformation
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, charX, charY, charZ)
         Matrix.rotateM(modelMatrix, 0, bankingAngle, 0f, 0f, 1f) // Roll into turn
 
-        if (isSliding) {
-            // Athletic low baseball slide ducking under 0.40m
-            Matrix.rotateM(modelMatrix, 0, -68f, 1f, 0f, 0f)
-            Matrix.translateM(modelMatrix, 0, 0f, -0.42f, 0f)
-        } else {
-            // Forward athletic running lean (11 degrees)
-            Matrix.rotateM(modelMatrix, 0, 11f, 1f, 0f, 0f)
-        }
+        Matrix.translateM(modelMatrix,0,0f,-.18f*poseSlide,0f)
+        Matrix.rotateM(modelMatrix,0,11f + 39f*poseSlide,1f,0f,0f)
+        modelMatrix.copyInto(bodyRoot)
 
         // --- UPPER BODY ---
         // Athletic Sculpted Torso & Weathered Explorer Leather Jacket
@@ -597,7 +738,12 @@ class Runner3DGLRenderer(
 
         // Expedition Backpack mounted on back (-Z facing chase camera)
         Matrix.translateM(modelMatrix, 0, 0f, 0.04f, -0.22f)
-        drawMesh(charBackpackMesh, modelMatrix, 0)
+        drawMesh(charBackpackMesh, modelMatrix, textureManager.packTextureId)
+        for (side in -1..1 step 2) {
+            Matrix.translateM(modelMatrix, 0, side*.124f,0f,-.104f)
+            drawMesh(packTrim, modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, -side*.124f,0f,.104f)
+        }
 
         // Horizontal Rolled Olive Bedroll Lashed to Bottom of Backpack (Along X-axis!)
         Matrix.translateM(modelMatrix, 0, 0f, -0.22f, -0.02f)
@@ -608,12 +754,8 @@ class Runner3DGLRenderer(
         // Bronze Canteen on Side of Backpack
         Matrix.translateM(modelMatrix, 0, 0.22f, 0.18f, 0.02f)
         drawMesh(charCanteenMesh, modelMatrix, 0)
-        // Cleanly reset backpack transformations
-        Matrix.translateM(modelMatrix, 0, -0.22f, 0.0f, 0.22f)
-
-        // --- HEAD & ADVENTURER FEDORA ---
-        // Natural Human Proportioned Neck (Tanned explorer skin)
-        Matrix.translateM(modelMatrix, 0, 0f, 0.38f, 0f)
+        bodyRoot.copyInto(modelMatrix)
+        Matrix.translateM(modelMatrix, 0, 0f, 0.255f, 0f)
         drawMesh(charNeckMesh, modelMatrix, textureManager.skinTextureId)
 
         // Sculpted Cranium with Dark Adventurer Hair (Viewed from Behind)
@@ -627,123 +769,53 @@ class Runner3DGLRenderer(
         drawMesh(charHatBandMesh, modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, 0f, 0.07f, 0f)
         drawMesh(charHatCrownMesh, modelMatrix, textureManager.hatTextureId)
-        // Reset head offset
-        Matrix.translateM(modelMatrix, 0, 0f, -0.70f, 0f)
 
-        // --- DUAL-JOINTED ARTICULATED ARMS ---
-        val armSwing = if (isJumping) 45f else if (isSliding) -30f else -sin(runCycle) * 36.0f
-        val elbowFlex = if (isJumping) 35f else if (isSliding) 20f else 72f
+        // Each segment is centered on its mesh origin. Pivot at the joint, then move to its middle.
+        val stride = sin(runCycle)
+        for (side in -1..1 step 2) {
+            val phase = stride * side
+            bodyRoot.copyInto(modelMatrix)
+            Matrix.translateM(modelMatrix, 0, side * .26f, .18f, 0f)
+            val armAngle = when { isJumping -> -38f; isSliding -> side * 38f; else -> phase * 35f }
+            Matrix.rotateM(modelMatrix, 0, armAngle, 1f, 0f, 0f)
+            Matrix.translateM(modelMatrix, 0, 0f, -.14f, 0f)
+            drawMesh(charUpperArmMesh, modelMatrix, textureManager.jacketBackTextureId)
+            Matrix.translateM(modelMatrix, 0, 0f, -.14f, 0f)
+            Matrix.rotateM(modelMatrix, 0, if (isSliding) -22f else -65f, 1f, 0f, 0f)
+            Matrix.translateM(modelMatrix, 0, 0f, -.13f, 0f)
+            drawMesh(charForearmMesh, modelMatrix, textureManager.skinTextureId)
+            Matrix.translateM(modelMatrix, 0, 0f, -.14f, 0f)
+            drawMesh(charHandMesh, modelMatrix, textureManager.bootsTextureId)
 
-        // LEFT ARM (Shoulder -> Tapered Upper Arm -> Elbow -> Forearm -> Explorer Glove)
-        Matrix.translateM(modelMatrix, 0, -0.34f, 0.22f, 0f)
-        Matrix.rotateM(modelMatrix, 0, armSwing, 1f, 0f, 0f)
-        drawMesh(charUpperArmMesh, modelMatrix, textureManager.jacketBackTextureId)
-
-        // Left Elbow & Forearm (Tanned skin)
-        Matrix.translateM(modelMatrix, 0, 0f, -0.26f, 0f)
-        Matrix.rotateM(modelMatrix, 0, elbowFlex, 1f, 0f, 0f)
-        drawMesh(charForearmMesh, modelMatrix, textureManager.skinTextureId)
-
-        // Left Hand (Clenched Leather Explorer Glove)
-        Matrix.translateM(modelMatrix, 0, 0f, -0.20f, 0f)
-        drawMesh(charHandMesh, modelMatrix, textureManager.bootsTextureId)
-
-        // Reset Left Arm
-        Matrix.translateM(modelMatrix, 0, 0f, 0.46f, 0f)
-        Matrix.rotateM(modelMatrix, 0, -elbowFlex, 1f, 0f, 0f)
-        Matrix.rotateM(modelMatrix, 0, -armSwing, 1f, 0f, 0f)
-        Matrix.translateM(modelMatrix, 0, 0.34f, -0.22f, 0f)
-
-        // RIGHT ARM (Shoulder -> Tapered Upper Arm -> Elbow -> Forearm -> Explorer Glove)
-        val rightArmSwing = if (isJumping) 45f else if (isSliding) 55f else sin(runCycle) * 36.0f
-        Matrix.translateM(modelMatrix, 0, 0.34f, 0.22f, 0f)
-        Matrix.rotateM(modelMatrix, 0, rightArmSwing, 1f, 0f, 0f)
-        drawMesh(charUpperArmMesh, modelMatrix, textureManager.jacketBackTextureId)
-
-        // Right Elbow & Forearm (Tanned skin)
-        Matrix.translateM(modelMatrix, 0, 0f, -0.26f, 0f)
-        Matrix.rotateM(modelMatrix, 0, elbowFlex, 1f, 0f, 0f)
-        drawMesh(charForearmMesh, modelMatrix, textureManager.skinTextureId)
-
-        // Right Hand (Clenched Leather Explorer Glove)
-        Matrix.translateM(modelMatrix, 0, 0f, -0.20f, 0f)
-        drawMesh(charHandMesh, modelMatrix, textureManager.bootsTextureId)
-
-        // Reset Right Arm
-        Matrix.translateM(modelMatrix, 0, 0f, 0.46f, 0f)
-        Matrix.rotateM(modelMatrix, 0, -elbowFlex, 1f, 0f, 0f)
-        Matrix.rotateM(modelMatrix, 0, -rightArmSwing, 1f, 0f, 0f)
-        Matrix.translateM(modelMatrix, 0, -0.34f, -0.22f, 0f)
-
-        // --- DUAL-JOINTED ARTICULATED LEGS ---
-        val leftHipSwing = if (isJumping) -35f else if (isSliding) -70f else sin(runCycle) * 36.0f
-        val rightHipSwing = if (isJumping) 25f else if (isSliding) 40f else -sin(runCycle) * 36.0f
-
-        // Dynamic Knee Flexion during running stride
-        val leftKneeBend = if (isJumping) 55f else if (isSliding) 10f else max(0f, -sin(runCycle) * 62.0f)
-        val rightKneeBend = if (isJumping) 30f else if (isSliding) 75f else max(0f, sin(runCycle) * 62.0f)
-
-        // LEFT LEG (Hip -> Tapered Thigh -> Knee -> Tapered Shin -> Trekking Boot)
-        Matrix.translateM(modelMatrix, 0, -0.16f, -0.42f, 0f)
-        Matrix.rotateM(modelMatrix, 0, leftHipSwing, 1f, 0f, 0f)
-        drawMesh(charThighMesh, modelMatrix, textureManager.pantsTextureId)
-
-        // Left Knee & Muscular Shin
-        Matrix.translateM(modelMatrix, 0, 0f, -0.36f, 0f)
-        Matrix.rotateM(modelMatrix, 0, leftKneeBend, 1f, 0f, 0f)
-        drawMesh(charShinMesh, modelMatrix, textureManager.pantsTextureId)
-
-        // Left Trekking Boot with Lugged Rubber Tread
-        Matrix.translateM(modelMatrix, 0, 0f, -0.30f, 0.06f)
-        drawMesh(charBootMesh, modelMatrix, textureManager.bootsTextureId)
-
-        // Reset Left Leg
-        Matrix.translateM(modelMatrix, 0, 0f, 0.66f, -0.06f)
-        Matrix.rotateM(modelMatrix, 0, -leftKneeBend, 1f, 0f, 0f)
-        Matrix.rotateM(modelMatrix, 0, -leftHipSwing, 1f, 0f, 0f)
-        Matrix.translateM(modelMatrix, 0, 0.16f, 0.42f, 0f)
-
-        // RIGHT LEG (Hip -> Tapered Thigh -> Knee -> Tapered Shin -> Trekking Boot)
-        Matrix.translateM(modelMatrix, 0, 0.16f, -0.42f, 0f)
-        Matrix.rotateM(modelMatrix, 0, rightHipSwing, 1f, 0f, 0f)
-        drawMesh(charThighMesh, modelMatrix, textureManager.pantsTextureId)
-
-        // Right Knee & Muscular Shin
-        Matrix.translateM(modelMatrix, 0, 0f, -0.36f, 0f)
-        Matrix.rotateM(modelMatrix, 0, rightKneeBend, 1f, 0f, 0f)
-        drawMesh(charShinMesh, modelMatrix, textureManager.pantsTextureId)
-
-        // Right Trekking Boot with Lugged Rubber Tread
-        Matrix.translateM(modelMatrix, 0, 0f, -0.30f, 0.06f)
-        drawMesh(charBootMesh, modelMatrix, textureManager.bootsTextureId)
-
-        // Reset Right Leg
-        Matrix.translateM(modelMatrix, 0, 0f, 0.66f, -0.06f)
-        Matrix.rotateM(modelMatrix, 0, -rightKneeBend, 1f, 0f, 0f)
-        Matrix.rotateM(modelMatrix, 0, -rightHipSwing, 1f, 0f, 0f)
-        Matrix.translateM(modelMatrix, 0, -0.16f, 0.42f, 0f)
+            bodyRoot.copyInto(modelMatrix)
+            Matrix.translateM(modelMatrix, 0, side * .12f, -.28f, 0f)
+            val hip = when { isJumping -> -40f + side * 16f; isSliding -> -120f + side * 25f; else -> -phase * 35f }
+            Matrix.rotateM(modelMatrix, 0, hip, 1f, 0f, 0f)
+            Matrix.translateM(modelMatrix, 0, 0f, -.19f, 0f)
+            drawMesh(charThighMesh, modelMatrix, textureManager.pantsTextureId)
+            Matrix.translateM(modelMatrix, 0, 0f, -.19f, 0f)
+            val knee = when { isJumping -> 58f; isSliding -> 42f + side * 24f; else -> max(0f, phase * 64f) }
+            Matrix.rotateM(modelMatrix, 0, knee, 1f, 0f, 0f)
+            Matrix.translateM(modelMatrix, 0, 0f, -.18f, 0f)
+            drawMesh(charShinMesh, modelMatrix, textureManager.pantsTextureId)
+            Matrix.translateM(modelMatrix, 0, 0f, -.17f, .045f)
+            drawMesh(charBootMesh, modelMatrix, textureManager.bootsTextureId)
+        }
     }
+
+    private var boundTexture = -1
 
     private fun drawMesh(mesh: GLMesh?, modelMat: FloatArray, textureId: Int) {
         if (mesh == null) return
 
         GLES20.glUniformMatrix4fv(uModelMatrixHandle, 1, false, modelMat, 0)
-        Matrix.multiplyMM(mvpMatrix, 0, viewMatrix, 0, modelMat, 0)
-        Matrix.multiplyMM(tempMatrix, 0, projectionMatrix, 0, mvpMatrix, 0)
-        GLES20.glUniformMatrix4fv(uMVPMatrixHandle, 1, false, tempMatrix, 0)
-
-        if (textureId > 0) {
-            GLES20.glUniform1i(uUseTextureHandle, 1)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
-            GLES20.glUniform1i(uTextureHandle, 0)
-        } else {
-            GLES20.glUniform1i(uUseTextureHandle, 0)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureManager.whiteTextureId)
-            GLES20.glUniform1i(uTextureHandle, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, tempMatrix, 0, modelMat, 0)
+        GLES20.glUniformMatrix4fv(uMVPMatrixHandle, 1, false, mvpMatrix, 0)
+        if (boundTexture != textureId) {
+            GLES20.glUniform1i(uUseTextureHandle, when { mesh === valleyMesh || mesh === warningPlaque -> 2; mesh === coinMesh -> 3; textureId > 0 -> 1; else -> 0 })
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (textureId > 0) textureId else textureManager.whiteTextureId)
+            boundTexture = textureId
         }
-
         mesh.draw(aPositionHandle, aNormalHandle, aColorHandle, aTexCoordHandle)
     }
 
@@ -777,10 +849,11 @@ class Runner3DGLRenderer(
                 vec3 lightDir = normalize(uLightPos - worldPos.xyz);
                 float diff = max(dot(normal, lightDir), 0.0);
                 
-                vec3 ambient = vec3(0.50, 0.46, 0.40);
-                vec3 diffuse = vec3(1.10, 1.02, 0.88) * diff * 0.82;
+                vec3 ambient = mix(vec3(0.28, 0.34, 0.33), vec3(0.63, 0.65, 0.55), normal.y * 0.5 + 0.5);
+                vec3 rim = vec3(0.18, 0.13, 0.07) * pow(1.0 - abs(dot(normal, normalize(uCameraPos - worldPos.xyz))), 3.0);
+                vec3 diffuse = vec3(1.08, 0.89, 0.64) * diff * 0.82;
                 
-                vColor = vec4(aColor.rgb * (ambient + diffuse), aColor.a);
+                vColor = vec4(aColor.rgb * (ambient + diffuse + rim), aColor.a);
                 
                 // Realistic Exponential Atmospheric Fog
                 float dist = length(uCameraPos - worldPos.xyz);
@@ -800,9 +873,15 @@ class Runner3DGLRenderer(
             varying float vFogFactor;
             
             void main() {
-                vec4 texColor = (uUseTexture == 1) ? texture2D(uTexture, vTexCoord) : vec4(1.0);
+                if (uUseTexture == 2) {
+                    gl_FragColor = texture2D(uTexture, vTexCoord);
+                    return;
+                }
+                vec4 texColor = (uUseTexture > 0) ? texture2D(uTexture, vTexCoord) : vec4(1.0);
+                if (texColor.a < 0.025) discard;
                 vec4 finalColor = vColor * texColor;
-                gl_FragColor = mix(finalColor, uFogColor, vFogFactor);
+                if (uUseTexture == 3) finalColor.rgb = mix(finalColor.rgb, texColor.rgb, 0.65);
+                gl_FragColor = vec4(mix(finalColor.rgb, uFogColor.rgb, vFogFactor), finalColor.a);
             }
         """.trimIndent()
 
@@ -830,11 +909,18 @@ class Runner3DGLRenderer(
     }
 
     private fun buildMeshes() {
+        valleyMesh = MeshBuilder.createBillboardQuad(160f, 135f)
+        woodlandFloor = MeshBuilder.createTexturedBox(70f,.22f,16f,6f,1.5f,.78f,.85f,.76f,1f)
+        guideStrip = MeshBuilder.createTexturedBox(1.4f,.018f,.14f,1f,1f,.18f,.65f,.69f,1f)
+        palmMesh = MeshBuilder.createFronds()
+        warningPlaque = MeshBuilder.createBillboardQuad(.63f,.44f)
+        logBand = MeshBuilder.createTaperedLimb(.336f,.336f,.10f,12,.91f,.71f,.38f,1f)
+        packTrim = MeshBuilder.createTexturedBox(.04f,.37f,.025f,1f,1f,.78f,.56f,.31f,1f)
         // Track: Stone Highway Slab (3 Lanes x 1.8m = 5.4m wide, 16m long)
         roadChunkMesh = MeshBuilder.createTexturedBox(
             width = 5.4f, height = 0.20f, depth = 16.0f,
-            uTiles = 3f, vTiles = 8f,
-            r = 0.95f, g = 0.95f, b = 0.95f, a = 1.0f
+            uTiles = 1.5f, vTiles = 4f,
+            r = .64f, g = .75f, b = .85f, a = 1.0f
         )
 
         // Curbstones
@@ -855,7 +941,7 @@ class Runner3DGLRenderer(
         runeLineMesh = MeshBuilder.createTexturedBox(
             width = 0.08f, height = 0.02f, depth = 16.0f,
             uTiles = 1f, vTiles = 16f,
-            r = 1.0f, g = 0.82f, b = 0.20f, a = 1.0f
+            r = .63f, g = .50f, b = .30f, a = 1.0f
         )
 
         // Mayan Monolith Pillars with Glyphs
@@ -899,10 +985,7 @@ class Runner3DGLRenderer(
             topRadius = 0.70f, bottomRadius = 0.95f, height = 8.5f, segments = 10,
             r = 0.85f, g = 0.70f, b = 0.55f, a = 1.0f
         )
-        treeFoliageMesh = MeshBuilder.createCone(
-            radius = 4.2f, height = 6.8f, segments = 12,
-            r = 0.16f, g = 0.44f, b = 0.18f, a = 1.0f
-        )
+        treeFoliageMesh = MeshBuilder.createCanopy()
 
         // =====================================================================
         // ANATOMICAL HUMAN ADVENTURER EXPLORER MESHES
@@ -926,7 +1009,7 @@ class Runner3DGLRenderer(
         charBackpackMesh = MeshBuilder.createTexturedBox(
             width = 0.38f, height = 0.42f, depth = 0.20f,
             uTiles = 1f, vTiles = 1f,
-            r = 0.36f, g = 0.24f, b = 0.14f, a = 1.0f
+            r = .96f, g = .96f, b = .95f, a = 1.0f
         )
 
         // 4. Horizontal Rolled Olive Bedroll Lashed to Bottom of Backpack
@@ -1018,14 +1101,7 @@ class Runner3DGLRenderer(
             r = 0.90f, g = 0.85f, b = 0.80f, a = 1.0f
         )
 
-        // Ground Contact Shadow (Solid contact shadow)
-        charShadowMesh = MeshBuilder.createCappedCylinder(
-            topRadiusX = 0.55f, topRadiusZ = 0.65f,
-            bottomRadiusX = 0.55f, bottomRadiusZ = 0.65f,
-            height = 0.015f, segments = 14,
-            r = 0.0f, g = 0.0f, b = 0.0f, a = 0.55f,
-            withTopCap = true, withBottomCap = true
-        )
+        charShadowMesh = MeshBuilder.createBillboardQuad(1.12f, 1.65f)
 
         // =====================================================================
         // OBSTACLES
@@ -1042,7 +1118,7 @@ class Runner3DGLRenderer(
 
         // 2. Ruined Stone Archway (Slide under)
         archPillarMesh = MeshBuilder.createTexturedBox(
-            width = 0.40f, height = 2.80f, depth = 0.40f,
+            width = 0.30f, height = 1.76f, depth = 0.40f,
             uTiles = 1f, vTiles = 2f,
             r = 0.80f, g = 0.82f, b = 0.80f, a = 1.0f
         )
@@ -1074,32 +1150,28 @@ class Runner3DGLRenderer(
 /**
  * 3D Textured Mesh Representation for OpenGL ES
  */
-class GLMesh(
-    private val vertexBuffer: FloatBuffer,
-    private val indexBuffer: ShortBuffer,
-    private val indexCount: Int
-) {
+class GLMesh(vertices: FloatBuffer, indices: ShortBuffer, private val indexCount: Int) {
+    // Recreated by buildMeshes whenever the surface obtains a new GL context.
+    private val buffers = IntArray(2)
+    init {
+        GLES20.glGenBuffers(2, buffers, 0)
+        vertices.position(0)
+        indices.position(0)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buffers[0])
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, vertices.remaining() * 4, vertices, GLES20.GL_STATIC_DRAW)
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, buffers[1])
+        GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, indices.remaining() * 2, indices, GLES20.GL_STATIC_DRAW)
+    }
+
     fun draw(posHandle: Int, normalHandle: Int, colorHandle: Int, texCoordHandle: Int) {
-        val stride = 12 * 4 // 12 floats: pos(3) + normal(3) + color(4) + texCoord(2)
-
-        vertexBuffer.position(0)
-        GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, stride, vertexBuffer)
-        GLES20.glEnableVertexAttribArray(posHandle)
-
-        vertexBuffer.position(3)
-        GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, stride, vertexBuffer)
-        GLES20.glEnableVertexAttribArray(normalHandle)
-
-        vertexBuffer.position(6)
-        GLES20.glVertexAttribPointer(colorHandle, 4, GLES20.GL_FLOAT, false, stride, vertexBuffer)
-        GLES20.glEnableVertexAttribArray(colorHandle)
-
-        vertexBuffer.position(10)
-        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, stride, vertexBuffer)
-        GLES20.glEnableVertexAttribArray(texCoordHandle)
-
-        indexBuffer.position(0)
-        GLES20.glDrawElements(GLES20.GL_TRIANGLES, indexCount, GLES20.GL_UNSIGNED_SHORT, indexBuffer)
+        val stride = 12 * 4
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buffers[0])
+        GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, buffers[1])
+        GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, stride, 0)
+        GLES20.glVertexAttribPointer(normalHandle, 3, GLES20.GL_FLOAT, false, stride, 12)
+        GLES20.glVertexAttribPointer(colorHandle, 4, GLES20.GL_FLOAT, false, stride, 24)
+        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, stride, 40)
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, indexCount, GLES20.GL_UNSIGNED_SHORT, 0)
     }
 }
 
@@ -1232,12 +1304,12 @@ object MeshBuilder {
         val h = height / 2f
 
         val vertices = floatArrayOf(
-            -w, -h, 0f,  0f, 0f, 1f,  1f, 1f, 1f, 1f,  0f, 1f,
-             w, -h, 0f,  0f, 0f, 1f,  1f, 1f, 1f, 1f,  1f, 1f,
-             w,  h, 0f,  0f, 0f, 1f,  1f, 1f, 1f, 1f,  1f, 0f,
-            -w,  h, 0f,  0f, 0f, 1f,  1f, 1f, 1f, 1f,  0f, 0f
+            -w, -h, 0f,  0f, 0f, -1f,  1f, 1f, 1f, 1f,  0f, 1f,
+             w, -h, 0f,  0f, 0f, -1f,  1f, 1f, 1f, 1f,  1f, 1f,
+             w,  h, 0f,  0f, 0f, -1f,  1f, 1f, 1f, 1f,  1f, 0f,
+            -w,  h, 0f,  0f, 0f, -1f,  1f, 1f, 1f, 1f,  0f, 0f
         )
-        val indices = shortArrayOf(0, 1, 2, 0, 2, 3)
+        val indices = shortArrayOf(2, 1, 0, 3, 2, 0)
         return createMesh(vertices, indices)
     }
 
@@ -1307,7 +1379,7 @@ object MeshBuilder {
             for (i in 0 until segments) {
                 val p1 = (perimeterStart + i).toShort()
                 val p2 = (perimeterStart + i + 1).toShort()
-                indexList.addAll(listOf(topCenterIdx, p1, p2))
+                indexList.addAll(listOf(topCenterIdx, p2, p1))
             }
         }
 
@@ -1331,7 +1403,7 @@ object MeshBuilder {
             for (i in 0 until segments) {
                 val p1 = (perimeterStart + i).toShort()
                 val p2 = (perimeterStart + i + 1).toShort()
-                indexList.addAll(listOf(botCenterIdx, p2, p1))
+                indexList.addAll(listOf(botCenterIdx, p1, p2))
             }
         }
 
@@ -1351,6 +1423,70 @@ object MeshBuilder {
             height, segments, r, g, b, a,
             withTopCap = withCaps, withBottomCap = withCaps
         )
+    }
+
+    /** One buffered mesh per crown, with folded blades and tapered leaflets. */
+    fun createFronds(): GLMesh {
+        val vertices = mutableListOf<Float>()
+        val indices = mutableListOf<Short>()
+        for (branch in 0 until 10) {
+            val angle = branch * 2.39996f
+            val dx = cos(angle)
+            val dz = sin(angle)
+            val length = .86f + .16f*(branch%3)
+            fun point(u: Float, across: Float, droop: Float): Short {
+                val forward = u*length
+                val height = .64f*sin(u*2.8f) - .23f*u - droop
+                val idx = (vertices.size / 12).toShort()
+                val sun = .84f + .14f*cos(angle) + .10f*u
+                vertices.addAll(listOf(dx*forward-dz*across,height,dz*forward+dx*across,
+                    .2f*dx,1f,.2f*dz,.19f*sun,.47f*sun,.29f*sun,1f,0f,0f))
+                return idx
+            }
+            fun blade(a: Short,b: Short,c: Short) {
+                indices.addAll(listOf(a,b,c,c,b,a))
+            }
+            for (n in 0 until 7) {
+                val u = n/7f
+                val next = (n+1)/7f
+                val l = point(u,-.016f,0f)
+                val r = point(u,.016f,0f)
+                val l2 = point(next,-.014f,0f)
+                val r2 = point(next,.014f,0f)
+                blade(l,l2,r)
+                blade(r,l2,r2)
+                val spread = .055f+.23f*sin((u+.05f)*3.14f)
+                for (side in -1..1 step 2)
+                    blade(point(u,0f,0f),point(next,0f,0f),point(next+.06f,side*spread,.095f))
+            }
+        }
+        return createMesh(vertices.toFloatArray(),indices.toShortArray())
+    }
+
+    fun createCanopy(): GLMesh {
+        val vertices = mutableListOf<Float>()
+        val indices = mutableListOf<Short>()
+        val radii = floatArrayOf(.5f, 3.4f, 4.4f, 3.0f, .18f)
+        val heights = floatArrayOf(-.9f, -.15f, 1.15f, 2.5f, 3.2f)
+        val segments = 12
+        for (ring in radii.indices) {
+            for (i in 0 until segments) {
+                val angle = i * 2f * Math.PI.toFloat() / segments
+                val nx = cos(angle)
+                val nz = sin(angle)
+                val radius = radii[ring] * (1f + .12f * sin(3f*angle + .65f*ring))
+                val shade = .88f + .12f*sin(angle*5f + ring)
+                vertices.addAll(listOf(radius*nx, heights[ring], radius*nz,
+                    nx,(ring-1.4f)*.7f,nz, .16f*shade,.41f*shade,.25f*shade,1f,0f,0f))
+                if (ring < radii.lastIndex) {
+                    val a = ring*segments+i
+                    val b = ring*segments+(i+1)%segments
+                    indices.addAll(listOf(a.toShort(),(a+segments).toShort(),b.toShort(),
+                        b.toShort(),(a+segments).toShort(),(b+segments).toShort()))
+                }
+            }
+        }
+        return createMesh(vertices.toFloatArray(),indices.toShortArray())
     }
 
     fun createCone(radius: Float, height: Float, segments: Int, r: Float, g: Float, b: Float, a: Float): GLMesh {

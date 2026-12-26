@@ -93,7 +93,13 @@ fun getProductionUrl(): String {
     }
 }
 
+val renderScreens = providers.gradleProperty("renderScreens").orNull == "true"
+
 android {
+    if (renderScreens) {
+        testOptions.unitTests.isIncludeAndroidResources = true
+        sourceSets["test"].kotlin.srcDir("src/renderTest/java")
+    }
     namespace = "com.example.adaptiq"
     compileSdk = 35
 
@@ -101,8 +107,11 @@ android {
         applicationId = "com.example.adaptiq"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 8
+        versionName = "1.6"
+        val isolated = providers.gradleProperty("isolatedPilot").orNull == "true"
+        if (isolated) applicationIdSuffix = ".pilot12"
+        manifestPlaceholders["launcherLabel"] = if (isolated) "AdaptIQ Test 1.6" else "AdaptIQ"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -120,47 +129,12 @@ android {
     }
 
     signingConfigs {
-        named("debug") {
-            val repoKeystore = rootProject.file("keystore/adaptiq-distribution.keystore")
-            if (repoKeystore.exists()) {
-                storeFile = repoKeystore
-                storePassword = "adaptiq_distribution_key"
-                keyAlias = "adaptiq"
-                keyPassword = "adaptiq_distribution_key"
-            }
-            enableV1Signing = true
-            enableV2Signing = true
-        }
         create("release") {
-            val customKeystore = project.findProperty("releaseKeystorePath") as? String
-                ?: System.getenv("RELEASE_KEYSTORE_PATH")
-            if (!customKeystore.isNullOrBlank() && file(customKeystore).exists()) {
-                storeFile = file(customKeystore)
-                storePassword = project.findProperty("releaseKeyStorePassword") as? String
-                    ?: System.getenv("RELEASE_KEYSTORE_PASSWORD") ?: ""
-                keyAlias = project.findProperty("releaseKeyAlias") as? String
-                    ?: System.getenv("RELEASE_KEY_ALIAS") ?: ""
-                keyPassword = project.findProperty("releaseKeyPassword") as? String
-                    ?: System.getenv("RELEASE_KEY_PASSWORD") ?: ""
-            } else {
-                val repoKeystore = rootProject.file("keystore/adaptiq-distribution.keystore")
-                if (repoKeystore.exists()) {
-                    storeFile = repoKeystore
-                    storePassword = "adaptiq_distribution_key"
-                    keyAlias = "adaptiq"
-                    keyPassword = "adaptiq_distribution_key"
-                } else {
-                    val debugKeystore = file(System.getProperty("user.home") + "/.android/debug.keystore")
-                    if (debugKeystore.exists()) {
-                        storeFile = debugKeystore
-                        storePassword = "android"
-                        keyAlias = "androiddebugkey"
-                        keyPassword = "android"
-                    }
-                }
-            }
-            enableV1Signing = true
-            enableV2Signing = true
+            val keyPath = providers.gradleProperty("releaseKeystorePath").orElse(providers.environmentVariable("RELEASE_KEYSTORE_PATH"))
+            storeFile = keyPath.orNull?.let { rootProject.file(it) }
+            storePassword = providers.gradleProperty("releaseKeyStorePassword").orElse(providers.environmentVariable("RELEASE_KEYSTORE_PASSWORD")).orNull
+            keyAlias = providers.gradleProperty("releaseKeyAlias").orElse(providers.environmentVariable("RELEASE_KEY_ALIAS")).orNull
+            keyPassword = providers.gradleProperty("releaseKeyPassword").orElse(providers.environmentVariable("RELEASE_KEY_PASSWORD")).orNull
         }
     }
 
@@ -189,21 +163,6 @@ android {
     }
 }
 
-// Automatically publish the standalone universal APK to distribution/ on every assembleDebug build
-tasks.register<Copy>("copyUniversalApk") {
-    description = "Copies the standalone universal APK to the distribution directory"
-    group = "distribution"
-    from(layout.buildDirectory.dir("outputs/apk/debug"))
-    include("app-debug.apk")
-    into(rootProject.layout.projectDirectory.dir("distribution"))
-    rename("app-debug.apk", "AdaptIQ-Participant-Universal.apk")
-    dependsOn("assembleDebug")
-}
-
-afterEvaluate {
-    tasks.findByName("assembleDebug")?.finalizedBy("copyUniversalApk")
-}
-
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
@@ -219,6 +178,11 @@ dependencies {
     implementation(libs.squareup.okhttp.logging)
     implementation(libs.androidx.security.crypto)
     testImplementation(libs.junit)
+    if (renderScreens) {
+        testImplementation("org.robolectric:robolectric:4.16")
+        testImplementation(platform(libs.androidx.compose.bom))
+        testImplementation(libs.androidx.compose.ui.test.junit4)
+    }
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

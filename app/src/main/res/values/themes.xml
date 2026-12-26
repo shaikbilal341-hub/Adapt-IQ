@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-
-    <style name="Theme.AdaptIQ" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="ParticipantWindow" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/participant_background</item>
+        <item name="android:colorBackground">@color/participant_background</item>
+        <item name="android:statusBarColor">@color/participant_background</item>
+        <item name="android:navigationBarColor">@color/participant_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+    <style name="Theme.AdaptIQ" parent="ParticipantWindow" />
 </resources>

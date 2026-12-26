@@ -1,42 +1,21 @@
 package com.example.adaptiq.admin.ui.theme
 
-import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme = darkColorScheme(
-    primary = Blue80,
-    secondary = BlueGrey80,
-    tertiary = Teal80
+private val light = lightColorScheme(
+    primary = Color(0xFF005F58), onPrimary = Color.White, primaryContainer = Color(0xFFB8EFE2),
+    onPrimaryContainer = Color(0xFF003B35), secondary = Color(0xFF455E77), tertiary = Color(0xFF7A4C18),
+    background = Color(0xFFF4F7F5), surface = Color(0xFFFAFCFA), surfaceVariant = Color(0xFFE3EBE7),
+    onSurface = Color(0xFF152824), onSurfaceVariant = Color(0xFF465B54)
 )
-
-private val LightColorScheme = lightColorScheme(
-    primary = Blue40,
-    secondary = BlueGrey40,
-    tertiary = Teal40
+private val dark = darkColorScheme(
+    primary = Color(0xFF79D9C4), primaryContainer = Color(0xFF004D45), onPrimaryContainer = Color(0xFFC1F9EA),
+    background = Color(0xFF101916), surface = Color(0xFF16211E), surfaceVariant = Color(0xFF263933)
 )
-
 @Composable
-fun AdaptIQAdminTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
-    content: @Composable () -> Unit
-) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+fun AdaptIQAdminTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) dark else light, typography = Typography, content = content)
 }

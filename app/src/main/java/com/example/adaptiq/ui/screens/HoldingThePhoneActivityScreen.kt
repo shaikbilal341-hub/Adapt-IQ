@@ -38,8 +38,28 @@ fun HoldingThePhoneActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
+    RepeatedResearchTask(onActivityCompleted) { trial, finish ->
+        HoldingThePhoneActivityScreenTrial({ expected, detected, result, attempt, duration, detail ->
+            onLogEvent(expected, detected, result, attempt, duration, "protocol_trial=$trial,$detail")
+        }, finish, onBack)
+    }
+}
+
+@Composable
+private fun HoldingThePhoneActivityScreenTrial(
+    onLogEvent: (
+        expectedAction: String,
+        detectedAction: String,
+        result: String,
+        attemptId: Int,
+        durationMs: Long,
+        touchInfo: String
+    ) -> Unit,
+    onActivityCompleted: () -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
-    val trialDurationSeconds = 15
+    val trialDurationSeconds = LocalResearchProtocol.current.durationSeconds ?: 15
     var isPractice by remember { mutableStateOf(true) }
     var secondsRemaining by remember { mutableIntStateOf(trialDurationSeconds) }
     var isRunning by remember { mutableStateOf(false) }
@@ -47,7 +67,7 @@ fun HoldingThePhoneActivityScreen(
     var trialStartTime by remember { mutableLongStateOf(0L) }
 
     // Live sensor stability metrics
-    var currentStabilityPct by remember { mutableFloatStateOf(95f) }
+    var currentStabilityPct by remember { mutableFloatStateOf(Float.NaN) }
     var stabilitySamplesCount by remember { mutableIntStateOf(0) }
     var stabilitySum by remember { mutableFloatStateOf(0f) }
 
@@ -65,7 +85,7 @@ fun HoldingThePhoneActivityScreen(
                 val magnitude = sqrt((ax * ax) + (ay * ay) + (az * az))
                 // Ideal rest gravity is ~9.81 m/s^2; tremor is deviation from 9.81
                 val deviation = abs(magnitude - 9.80665f)
-                val stability = (100f - (deviation * 15f)).coerceIn(40f, 99f)
+                val stability = (100f - (deviation * 15f)).coerceIn(0f, 100f)
                 currentStabilityPct = stability
 
                 if (isRunning) {
@@ -87,41 +107,46 @@ fun HoldingThePhoneActivityScreen(
     }
 
     // Countdown timer for active holding trial
-    LaunchedEffect(isRunning) {
+    LaunchedEffect(isRunning, isPractice) {
         if (isRunning) {
             trialStartTime = SystemClock.elapsedRealtime()
             stabilitySamplesCount = 0
             stabilitySum = 0f
 
-            while (secondsRemaining > 0 && isRunning) {
-                delay(1000)
-                if (isRunning) {
-                    secondsRemaining--
-                }
-            }
+            val deadline = trialStartTime + trialDurationSeconds * 1000L
+            do {
+                val remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                secondsRemaining = ((remaining + 999L) / 1000L).toInt()
+                if (remaining > 0) delay(minOf(250L, remaining))
+            } while (secondsRemaining > 0 && isRunning)
             if (secondsRemaining <= 0 && isRunning) {
                 isRunning = false
                 isCompleted = true
                 val duration = SystemClock.elapsedRealtime() - trialStartTime
-                val meanStability = if (stabilitySamplesCount > 0) stabilitySum / stabilitySamplesCount else currentStabilityPct
+                val meanStability = if (stabilitySamplesCount > 0) stabilitySum / stabilitySamplesCount else Float.NaN
 
                 if (!isPractice) {
                     onLogEvent(
                         "hold_phone_steady",
-                        "held_steady",
-                        "successful",
+                        if (meanStability.isFinite()) "hold_finished" else "sensor_unavailable",
+                        if (meanStability.isFinite()) "successful" else "missing_data",
                         1,
                         duration,
-                        String.format(Locale.US, "duration_s=%d,stability_pct=%.1f", trialDurationSeconds, meanStability)
+                        if (meanStability.isFinite()) String.format(Locale.US, "duration_s=%d,stability_pct=%.1f,samples=%d", trialDurationSeconds, meanStability, stabilitySamplesCount) else "duration_s=$trialDurationSeconds,samples=0"
                     )
                 }
             }
         }
     }
 
-    AdaptIQScreenContainer(scrollable = false) {
+    if (!isPractice && isCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
+    AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 1 of 13: Holding the Phone",
+            title = "Holding the Phone",
             subtitle = "Hold your phone steady in a natural sitting position to calibrate baseline posture and sensor stability."
         )
 
@@ -139,7 +164,7 @@ fun HoldingThePhoneActivityScreen(
             AdaptIQSurfaceCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .heightIn(min = 220.dp),
                 containerColor = SurfaceElevatedVariant
             ) {
                 Column(
@@ -150,7 +175,7 @@ fun HoldingThePhoneActivityScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = if (isRunning) "⏱️ 00:%02d".format(secondsRemaining) else if (isPractice) "Practice Mode" else "Ready",
+                        text = if (isRunning) "%d:%02d".format(secondsRemaining / 60, secondsRemaining % 60) else if (isPractice) "Practice Mode" else "Ready",
                         style = MaterialTheme.typography.displayMedium,
                         fontWeight = FontWeight.Bold,
                         color = AccentTeal
@@ -161,7 +186,7 @@ fun HoldingThePhoneActivityScreen(
                         text = if (isRunning) {
                             "Keep the phone steady and relaxed in your hand..."
                         } else if (isPractice) {
-                            "Try holding your phone in your usual grip. Observe your live stability gauge below, then tap 'Start Data Collection' above when ready."
+                            "Try holding your phone in your usual grip. Observe your live stability gauge below, then tap 'Start recorded trial' above when ready."
                         } else {
                             "Tap 'Start Official Collection' above to begin baseline recording."
                         },
@@ -194,21 +219,21 @@ fun HoldingThePhoneActivityScreen(
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "%.1f%%".format(currentStabilityPct),
+                                    text = if (currentStabilityPct.isFinite()) "%.1f%%".format(currentStabilityPct) else "No reading",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = if (currentStabilityPct > 85f) StatusSuccess else StatusWarning
                                 )
                             }
 
-                            AdaptIQProgressIndicator(
+                            if (currentStabilityPct.isFinite()) AdaptIQProgressIndicator(
                                 progress = (currentStabilityPct / 100f).coerceIn(0f, 1f),
                                 color = if (currentStabilityPct > 85f) StatusSuccess else StatusWarning,
                                 height = 10.dp
                             )
 
                             Text(
-                                text = if (currentStabilityPct > 88f) "🟢 Steady Hold" else "🟡 Motion Detected",
+                                text = when { !currentStabilityPct.isFinite() -> "Waiting for accelerometer"; currentStabilityPct > 88f -> "Steady hold"; else -> "Motion detected" },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = TextSecondary
@@ -220,7 +245,7 @@ fun HoldingThePhoneActivityScreen(
 
             if (!isRunning && isPractice) {
                 AdaptIQSecondaryButton(
-                    text = "Start Practice Hold Timer (15s)",
+                    text = "Practice for ${trialDurationSeconds}s",
                     onClick = {
                         secondsRemaining = trialDurationSeconds
                         isRunning = true
@@ -238,21 +263,18 @@ fun HoldingThePhoneActivityScreen(
                         fontWeight = FontWeight.Bold,
                         color = StatusSuccess
                     )
-                    val finalStability = if (stabilitySamplesCount > 0) stabilitySum / stabilitySamplesCount else currentStabilityPct
+                    val finalStability = if (stabilitySamplesCount > 0) stabilitySum / stabilitySamplesCount else Float.NaN
                     Text(
-                        text = "Baseline posture and sensor stability recorded successfully (Mean stability: %.1f%%).".format(finalStability),
+                        text = if (finalStability.isFinite()) "Mean stability %.1f%% across %d samples".format(finalStability, stabilitySamplesCount) else "No accelerometer samples were available during this trial.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Next Activity",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

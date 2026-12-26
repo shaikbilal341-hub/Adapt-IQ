@@ -1,3 +1,4 @@
+import { registration } from './enrollmentFixture';
 import { validateAndGetJwtSecret } from '../src/middleware/auth.middleware';
 import bcrypt from 'bcrypt';
 import prisma from '../src/config/database';
@@ -219,7 +220,7 @@ describe('Security & Authentication Hardening Tests', () => {
             // Verify participant endpoints remain completely unblocked
             const participantRes = await request(app)
                 .post('/api/v1/auth/participant/session/start')
-                .send({ participantType: 'ADULT', condition: 'SITTING' });
+                .send(await registration());
             expect(participantRes.status).toBe(201);
             expect(participantRes.body).toHaveProperty('token');
 

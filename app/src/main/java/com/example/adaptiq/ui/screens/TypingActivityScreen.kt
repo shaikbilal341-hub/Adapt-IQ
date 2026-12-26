@@ -32,196 +32,135 @@ fun TypingActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val targetSentence = "Technology is changing the way we interact with the world."
+    RepeatedResearchTask(onActivityCompleted) { trial, finish ->
+        TypingActivityScreenTrial(testId, { expected, detected, result, attempt, duration, detail ->
+            onLogEvent(expected, detected, result, attempt, duration, "protocol_trial=$trial,$detail")
+        }, finish, onBack)
+    }
+}
 
-    var typedText by remember { mutableStateOf("") }
+@Composable
+private fun TypingActivityScreenTrial(
+    testId: String,
+    onLogEvent: (
+        expectedAction: String,
+        detectedAction: String,
+        result: String,
+        attemptId: Int,
+        durationMs: Long,
+        touchInfo: String
+    ) -> Unit,
+    onActivityCompleted: () -> Unit,
+    onBack: () -> Unit
+) {
+    val sentence = "Technology is changing the way we interact with the world."
+    var input by remember { mutableStateOf("") }
     var isPractice by remember { mutableStateOf(true) }
-    var isCompleted by remember { mutableStateOf(false) }
-    var lastCharCount by remember { mutableIntStateOf(0) }
-    var typingStartTime by remember { mutableLongStateOf(0L) }
-    var lastKeyPressTime by remember { mutableLongStateOf(0L) }
-    var attemptCount by remember { mutableIntStateOf(1) }
-
-    val focusRequester = remember { FocusRequester() }
-    val keyboardController = LocalSoftwareKeyboardController.current
+    var complete by remember { mutableStateOf(false) }
+    var removed by remember { mutableIntStateOf(0) }
+    var inserted by remember { mutableIntStateOf(0) }
+    var incorrect by remember { mutableIntStateOf(0) }
+    var start by remember { mutableLongStateOf(0L) }
+    var last by remember { mutableLongStateOf(0L) }
+    var elapsed by remember { mutableLongStateOf(0L) }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val wpm = if (elapsed > 0) (input.length * 12_000L / elapsed).toInt() else 0
+    val accuracy = if (inserted == 0) 100 else 100 * (inserted - incorrect) / inserted
 
     LaunchedEffect(isPractice) {
         if (!isPractice) {
-            focusRequester.requestFocus()
-            keyboardController?.show()
-            typingStartTime = System.currentTimeMillis()
-            lastKeyPressTime = typingStartTime
-            onLogEvent(
-                "typing_started",
-                "typing_started",
-                "successful",
-                attemptCount,
-                0L,
-                "target_length=${targetSentence.length}"
-            )
+            focus.requestFocus()
+            keyboard?.show()
+            start = android.os.SystemClock.elapsedRealtime()
+            last = start
+            onLogEvent("typing_started", "typing_started", "successful", 1, 0L, "target_length=${sentence.length}")
+        }
+    }
+    LaunchedEffect(start, complete) {
+        if (start > 0 && !complete) {
+            while (true) {
+                elapsed = android.os.SystemClock.elapsedRealtime() - start
+                kotlinx.coroutines.delay(250)
+            }
         }
     }
 
+    if (!isPractice && complete) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
     AdaptIQScreenContainer(scrollable = true) {
-        AdaptIQSectionHeader(
-            title = "Activity 4 of 13: Typing",
-            subtitle = "Type the sentence shown below exactly as it appears."
-        )
-
-        PracticeHeader(
-            isPractice = isPractice,
-            onStartOfficialCollection = {
-                isPractice = false
-                typedText = ""
-                lastCharCount = 0
-                isCompleted = false
-            }
-        )
-
-        // Target Sentence Box
-        AdaptIQSurfaceCard(
-            containerColor = SurfaceElevatedVariant,
-            borderColor = AccentBlue.copy(alpha = 0.4f)
-        ) {
+        AdaptIQSectionHeader(title = "Typing", subtitle = "Copy the sentence, including its capital letter and full stop.")
+        PracticeHeader(isPractice, {
+            input = ""
+            removed = 0
+            inserted = 0
+            incorrect = 0
+            elapsed = 0
+            complete = false
+            isPractice = false
+        })
+        val prefix = sentence.commonPrefixWith(input).length
+        AdaptIQSurfaceCard(containerColor = SurfaceElevatedVariant) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "TARGET SENTENCE",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AccentBlue,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = targetSentence,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextPrimary
-                )
+                Text("Sentence to copy", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+                Text(androidx.compose.ui.text.buildAnnotatedString {
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = AccentTeal))
+                    append(sentence.take(prefix))
+                    pop()
+                    append(sentence.drop(prefix))
+                }, color = TextPrimary, style = MaterialTheme.typography.titleMedium)
             }
         }
-
-        // Input Field
         OutlinedTextField(
-            value = typedText,
-            onValueChange = { newValue ->
-                if (isCompleted) return@OutlinedTextField
-
-                val now = System.currentTimeMillis()
-                val interActionMs = if (lastKeyPressTime > 0) now - lastKeyPressTime else 0L
-                lastKeyPressTime = now
-
-                val newCount = newValue.length
-                val oldCount = lastCharCount
-
-                val detectedAction = when {
-                    newCount < oldCount -> "backspace"
-                    newCount > oldCount && newValue.endsWith(" ") -> "space"
-                    else -> "key_press"
-                }
-
-                if (!isPractice) {
-                    onLogEvent(
-                        "key_press",
-                        detectedAction,
-                        "successful",
-                        attemptCount,
-                        interActionMs,
-                        "pos=$newCount,len=$newCount"
-                    )
-                }
-
-                typedText = newValue
-                lastCharCount = newCount
-
-                if (newValue.trim().equals(targetSentence.trim(), ignoreCase = true) || newValue.length >= targetSentence.length) {
-                    isCompleted = true
-                    val totalDuration = now - typingStartTime
+            value = input,
+            onValueChange = { next ->
+                if (!complete && next != input) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (start == 0L) start = now
+                    val (common, added, deleted, errors) = measureTypingEdit(input, next, sentence)
+                    removed += deleted
+                    inserted += added
+                    incorrect += errors
                     if (!isPractice) {
-                        onLogEvent(
-                            "typing_completed",
-                            "typing_completed",
-                            "successful",
-                            attemptCount,
-                            totalDuration,
-                            "final_chars=${newValue.length}"
-                        )
+                        val action = when {
+                            deleted > 0 && added > 0 -> "replace"
+                            deleted > 0 -> "delete"
+                            else -> "insert"
+                        }
+                        onLogEvent("text_edit", action, if (errors > 0) "incorrect" else "successful", 1,
+                            (now - last).coerceAtLeast(0), "position=$common,inserted=$added,removed=$deleted")
+                    }
+                    last = now
+                    input = next
+                    if (next == sentence) {
+                        complete = true
+                        elapsed = now - start
+                        keyboard?.hide()
+                        if (!isPractice) {
+                            val finalWpm = if (elapsed > 0) sentence.length * 12_000L / elapsed else 0L
+                            val finalAccuracy = if (inserted > 0) 100 * (inserted - incorrect) / inserted else 100
+                            onLogEvent("typing_completed", "typing_completed", "successful", 1, elapsed,
+                                "wpm=$finalWpm,accuracy_pct=$finalAccuracy,removed_chars=$removed,inserted_chars=$inserted")
+                        }
                     }
                 }
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusRequester(focusRequester),
-            label = { Text("Type here...", color = TextSecondary) },
-            placeholder = { Text("Start typing the sentence above...", color = TextSecondary.copy(alpha = 0.6f)) },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Text,
-                imeAction = ImeAction.Done
-            ),
-            minLines = 3,
-            maxLines = 5,
-            enabled = !isCompleted,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = SurfaceElevatedVariant,
-                unfocusedContainerColor = SurfaceElevated,
-                focusedBorderColor = AccentTeal,
-                unfocusedBorderColor = BorderSubtle,
-                focusedTextColor = TextPrimary,
-                unfocusedTextColor = TextPrimary,
-                cursorColor = AccentTeal
-            ),
-            shape = RoundedCornerShape(12.dp)
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            label = { Text("Your response") },
+            supportingText = { Text(if (prefix < input.length) "Check character ${prefix + 1}." else "$prefix of ${sentence.length} characters matched") },
+            isError = prefix < input.length, readOnly = complete,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            minLines = 2, maxLines = 4
         )
-
-        // Progress Bar
-        val progress = (typedText.length.toFloat() / targetSentence.length.toFloat()).coerceIn(0f, 1f)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Typing Progress",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = TextPrimary
-                )
-                Text(
-                    text = "${(progress * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = AccentTeal
-                )
-            }
-            AdaptIQProgressIndicator(
-                progress = progress
-            )
+        AdaptIQProgressIndicator(progress = prefix.toFloat() / sentence.length)
+        Text("${elapsed / 1000}s elapsed  ·  $removed corrections", color = TextSecondary)
+        if (complete) {
+            Text("$wpm words/min  ·  $accuracy% insertion accuracy", color = AccentTeal, style = MaterialTheme.typography.titleMedium)
+            Text("Choose Start recorded trial above to continue.")
         }
-
-        if (isCompleted) {
-            AdaptIQSurfaceCard(
-                borderColor = StatusSuccess.copy(alpha = 0.5f)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "✓ Typing Completed Successfully!",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = StatusSuccess
-                    )
-                }
-            }
-
-            AdaptIQPrimaryButton(
-                text = "Continue to Session Dashboard",
-                onClick = onActivityCompleted
-            )
-        }
-
-        AdaptIQOutlinedButton(
-            text = "Back",
-            onClick = onBack
-        )
+        AdaptIQOutlinedButton(text = "Back", onClick = onBack)
     }
 }

@@ -35,6 +35,7 @@ class AdminMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         authManager = AdminAuthManager(this)
+        AdminApiClient.attach(authManager)
         AdminApiClient.setServerUrl(authManager.getServerUrl())
 
         setContent {
@@ -111,33 +112,52 @@ class AdminMainActivity : ComponentActivity() {
             }
         }
 
+        val signedIn by authManager.signedIn.collectAsState()
+        LaunchedEffect(signedIn) {
+            if (!signedIn) {
+                sessionsList = emptyList()
+                selectedSessionDetail = null
+                currentScreen = AdminScreen.LOGIN
+            }
+        }
+        LaunchedEffect(currentScreen) {
+            if (currentScreen == AdminScreen.SESSIONS || currentScreen == AdminScreen.PARTICIPANTS) loadSessions()
+        }
+        androidx.activity.compose.BackHandler(enabled = currentScreen != AdminScreen.LOGIN && currentScreen != AdminScreen.DASHBOARD) {
+            currentScreen = if (currentScreen == AdminScreen.SESSION_DETAIL) AdminScreen.SESSIONS else AdminScreen.DASHBOARD
+        }
+
         when (currentScreen) {
             AdminScreen.LOGIN -> AdminLoginScreen(
                 initialServerUrl = authManager.getServerUrl(),
                 onSaveServerUrl = { url -> authManager.saveServerUrl(url) },
-                onLoginSuccess = { token ->
-                    authManager.saveToken(token)
+                onLoginSuccess = { token, refresh ->
+                    authManager.saveToken(token, refresh)
                     currentScreen = AdminScreen.DASHBOARD
-                    loadSessions()
+
                 }
             )
 
             AdminScreen.DASHBOARD -> AdminDashboardScreen(
                 onExperiments = { currentScreen = AdminScreen.EXPERIMENTS },
-                sessionCount = sessionsList.size,
+                token = authManager.getToken().orEmpty(),
                 onNavigateParticipants = { currentScreen = AdminScreen.PARTICIPANTS },
                 onNavigateSessions = {
                     currentScreen = AdminScreen.SESSIONS
-                    loadSessions()
+
                 },
                 onNavigateExport = { currentScreen = AdminScreen.EXPORT },
                 onLogout = {
+                    val credential = authManager.getRefreshToken()
+                    val api = AdminApiClient.api
                     authManager.clearToken()
+                    if (credential != null) coroutineScope.launch { runCatching { api.logout(mapOf("refreshToken" to credential)) } }
                     currentScreen = AdminScreen.LOGIN
                 }
             )
 
             AdminScreen.PARTICIPANTS -> ParticipantListScreen(
+                token = authManager.getToken().orEmpty(), isLoading = isLoadingSessions, error = sessionsError, refresh = { loadSessions() },
                 sessions = sessionsList,
                 onBack = { currentScreen = AdminScreen.DASHBOARD }
             )
@@ -161,6 +181,7 @@ class AdminMainActivity : ComponentActivity() {
             AdminScreen.EXPERIMENTS -> ExperimentScreen(authManager.getToken().orEmpty()) { currentScreen = AdminScreen.DASHBOARD }
 
             AdminScreen.EXPORT -> DatasetExportScreen(
+                token = authManager.getToken().orEmpty(),
                 onBack = { currentScreen = AdminScreen.DASHBOARD }
             )
         }

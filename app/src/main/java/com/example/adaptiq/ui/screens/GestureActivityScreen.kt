@@ -43,6 +43,26 @@ fun GestureActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
+    RepeatedResearchTask(onActivityCompleted) { trial, finish ->
+        GestureActivityScreenTrial({ expected, detected, result, attempt, duration, detail ->
+            onLogEvent(expected, detected, result, attempt, duration, "protocol_trial=$trial,$detail")
+        }, finish, onBack)
+    }
+}
+
+@Composable
+private fun GestureActivityScreenTrial(
+    onLogEvent: (
+        expectedAction: String,
+        detectedAction: String,
+        result: String,
+        attemptId: Int,
+        durationMs: Long,
+        touchInfo: String
+    ) -> Unit,
+    onActivityCompleted: () -> Unit,
+    onBack: () -> Unit
+) {
     val gestureTasks = remember {
         listOf(
             GestureTask("swipe_up", "Swipe Up", "Swipe from the bottom toward the top.", "swipe_up"),
@@ -63,6 +83,7 @@ fun GestureActivityScreen(
     val currentTask = gestureTasks.getOrNull(currentStepIndex)
 
     fun handleGestureDetected(detectedAction: String, touchDetails: String, durationMs: Long) {
+        if (isSuccess || isAllCompleted) return
         val expectedAction = currentTask?.actionLabel ?: return
 
         if (detectedAction == expectedAction) {
@@ -112,9 +133,14 @@ fun GestureActivityScreen(
         }
     }
 
+    if (!isPractice && isAllCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
     AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 5 of 13: Swipe / Gesture",
+            title = "Swipe / Gesture",
             subtitle = "Perform each guided gesture inside the touch area below."
         )
 
@@ -183,6 +209,7 @@ fun GestureActivityScreen(
             )
 
             // Touch Action Area
+            var tapStart by remember { mutableLongStateOf(0L) }
             var dragStartOffset by remember { mutableStateOf(Offset.Zero) }
             var dragEndOffset by remember { mutableStateOf(Offset.Zero) }
             var dragStartTime by remember { mutableLongStateOf(0L) }
@@ -195,13 +222,17 @@ fun GestureActivityScreen(
                         color = if (isSuccess) StatusSuccess.copy(alpha = 0.2f) else SurfaceElevatedVariant,
                         shape = RoundedCornerShape(16.dp)
                     )
-                    .pointerInput(currentStepIndex) {
+                    .pointerInput(currentStepIndex, isPractice) {
                         detectTapGestures(
+                            onPress = {
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (now - tapStart > viewConfiguration.doubleTapTimeoutMillis) tapStart = now
+                            },
                             onDoubleTap = { offset ->
                                 handleGestureDetected(
                                     detectedAction = "double_tap",
                                     touchDetails = "x=${offset.x.toInt()},y=${offset.y.toInt()}",
-                                    durationMs = 150L
+                                    durationMs = android.os.SystemClock.uptimeMillis() - tapStart
                                 )
                             },
                             onTap = { offset ->
@@ -209,23 +240,24 @@ fun GestureActivityScreen(
                                     handleGestureDetected(
                                         detectedAction = "tap",
                                         touchDetails = "x=${offset.x.toInt()},y=${offset.y.toInt()}",
-                                        durationMs = 50L
+                                        durationMs = android.os.SystemClock.uptimeMillis() - tapStart
                                     )
                                 }
                             }
                         )
                     }
-                    .pointerInput(currentStepIndex) {
+                    .pointerInput(currentStepIndex, isPractice) {
                         detectDragGestures(
                             onDragStart = { offset ->
                                 dragStartOffset = offset
-                                dragStartTime = System.currentTimeMillis()
+                                dragEndOffset = offset
+                                dragStartTime = android.os.SystemClock.elapsedRealtime()
                             },
                             onDragEnd = {
-                                val durationMs = System.currentTimeMillis() - dragStartTime
+                                val durationMs = android.os.SystemClock.elapsedRealtime() - dragStartTime
                                 val dx = dragEndOffset.x - dragStartOffset.x
                                 val dy = dragEndOffset.y - dragStartOffset.y
-                                val minSwipeDistance = 60f
+                                val minSwipeDistance = 24.dp.toPx()
 
                                 val detectedAction = when {
                                     abs(dx) > abs(dy) && dx > minSwipeDistance -> "swipe_right"
@@ -242,6 +274,7 @@ fun GestureActivityScreen(
                                 )
                             },
                             onDrag = { change, _ ->
+                                change.consume()
                                 dragEndOffset = change.position
                             }
                         )
@@ -307,10 +340,7 @@ fun GestureActivityScreen(
                 }
             }
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Session Dashboard",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

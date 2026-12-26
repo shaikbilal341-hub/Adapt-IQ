@@ -15,7 +15,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.adaptiq.ui.components.PracticeHeader
+import com.example.adaptiq.ui.components.*
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.delay
 
 private data class MixedTask(
@@ -27,6 +29,26 @@ private data class MixedTask(
 
 @Composable
 fun MixedInteractionScreen(
+    onLogEvent: (
+        expectedAction: String,
+        detectedAction: String,
+        result: String,
+        attemptId: Int,
+        durationMs: Long,
+        touchInfo: String
+    ) -> Unit,
+    onActivityCompleted: () -> Unit,
+    onBack: () -> Unit
+) {
+    RepeatedResearchTask(onActivityCompleted) { trial, finish ->
+        MixedInteractionScreenTrial({ expected, detected, result, attempt, duration, detail ->
+            onLogEvent(expected, detected, result, attempt, duration, "protocol_trial=$trial,$detail")
+        }, finish, onBack)
+    }
+}
+
+@Composable
+private fun MixedInteractionScreenTrial(
     onLogEvent: (
         expectedAction: String,
         detectedAction: String,
@@ -57,7 +79,10 @@ fun MixedInteractionScreen(
 
     val currentTask = tasks.getOrNull(currentStepIndex)
 
+    val stepStart = remember(currentStepIndex, isPractice) { android.os.SystemClock.elapsedRealtime() }
     fun handleTaskPerformed(detectedAction: String, touchInfo: String) {
+        if (isSuccess || isAllCompleted) return
+        val latency = android.os.SystemClock.elapsedRealtime() - stepStart
         val expectedAction = currentTask?.expectedAction ?: return
 
         if (detectedAction == expectedAction) {
@@ -65,14 +90,14 @@ fun MixedInteractionScreen(
             feedbackMessage = "✓ Task Completed!"
 
             if (!isPractice) {
-                onLogEvent(expectedAction, detectedAction, "successful", attemptId, 0L, touchInfo)
+                onLogEvent(expectedAction, detectedAction, "successful", attemptId, latency, touchInfo)
             }
         } else {
             isSuccess = false
             feedbackMessage = "Incorrect action. Expected $expectedAction, detected $detectedAction."
 
             if (!isPractice) {
-                onLogEvent(expectedAction, detectedAction, "incorrect", attemptId, 0L, touchInfo)
+                onLogEvent(expectedAction, detectedAction, "incorrect", attemptId, latency, touchInfo)
             }
             attemptId++
         }
@@ -93,9 +118,14 @@ fun MixedInteractionScreen(
         }
     }
 
+    if (!isPractice && isAllCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxSize().safeDrawingPadding().imePadding()
             .padding(20.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -189,27 +219,22 @@ fun MixedInteractionScreen(
                     }
                 }
 
-                "scroll_down" -> {
-                    Button(
-                        onClick = { handleTaskPerformed("scroll_down", "simulated_scroll_down") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                    ) {
-                        Text("SWIPE / SCROLL DOWN HERE", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                "swipe_left" -> {
-                    Button(
-                        onClick = { handleTaskPerformed("swipe_left", "simulated_swipe_left") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(120.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary)
-                    ) {
-                        Text("SWIPE LEFT ACROSS THIS CARD", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                "scroll_down", "swipe_left" -> {
+                    Box(Modifier.fillMaxWidth().height(150.dp)
+                        .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp))
+                        .pointerInput(currentStepIndex, isPractice) {
+                            var delta = Offset.Zero
+                            detectDragGestures(onDragStart = { delta = Offset.Zero }, onDragEnd = {
+                                val threshold = 24.dp.toPx()
+                                val action = when {
+                                    kotlin.math.abs(delta.x) > kotlin.math.abs(delta.y) && delta.x < -threshold -> "swipe_left"
+                                    kotlin.math.abs(delta.y) > kotlin.math.abs(delta.x) && delta.y < -threshold -> "scroll_down"
+                                    else -> "other_drag"
+                                }
+                                handleTaskPerformed(action, "dx_px=${delta.x.toInt()},dy_px=${delta.y.toInt()}")
+                            }) { change, movement -> change.consume(); delta += movement }
+                        }, contentAlignment = Alignment.Center) {
+                        Text(if (currentTask.expectedAction == "scroll_down") "Swipe up to scroll down" else "Swipe left")
                     }
                 }
 
@@ -298,12 +323,7 @@ fun MixedInteractionScreen(
                 }
             }
 
-            Button(
-                onClick = onActivityCompleted,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Continue to Session Dashboard", fontWeight = FontWeight.Bold)
-            }
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         OutlinedButton(

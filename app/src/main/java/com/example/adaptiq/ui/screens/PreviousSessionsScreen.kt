@@ -123,7 +123,7 @@ private fun SessionHistoryCard(
         )
 
         Text(
-            text = "Activities: ${record.activityCompletionSummary} • ${record.recordCount} CSV records",
+            text = record.activityCompletionSummary,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
             color = TextPrimary
@@ -140,8 +140,8 @@ private fun SessionHistoryCard(
             Text(
                 text = when (record.syncStatus.uppercase()) {
                     "SYNCED" -> "☁️ Cloud Synced"
-                    "PENDING_UPLOAD" -> "⏳ Offline Queued (Sync Pending)"
-                    else -> "💾 Local Storage Only"
+                    "PENDING", "PENDING_UPLOAD" -> "Awaiting upload"
+                    else -> record.status.lowercase().replace('_', ' ')
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = when (record.syncStatus.uppercase()) {
@@ -170,7 +170,7 @@ private fun SessionHistoryCard(
                 )
             }
 
-            if (record.syncStatus.uppercase() != "SYNCED" && record.csvFile != null) {
+            if (record.syncStatus in setOf("PENDING", "PENDING_UPLOAD")) {
                 AdaptIQSecondaryButton(
                     text = "Sync to Cloud",
                     onClick = onUpload,

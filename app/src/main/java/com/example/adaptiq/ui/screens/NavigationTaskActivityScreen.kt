@@ -14,7 +14,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.adaptiq.ui.components.*
 import com.example.adaptiq.ui.theme.*
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -31,19 +30,24 @@ fun NavigationTaskActivityScreen(
     onActivityCompleted: () -> Unit,
     onBack: () -> Unit
 ) {
-    val totalTrials = 3
+    val totalTrials = LocalResearchProtocol.current.trials ?: 3
     val targetDestinations = listOf("Settings", "Help", "Profile")
     var currentTrial by remember { mutableIntStateOf(1) }
     var isPractice by remember { mutableStateOf(true) }
+    val transitionScope = key(currentTrial, isPractice) { rememberCoroutineScope() }
+    var advancing by remember(currentTrial, isPractice) { mutableStateOf(false) }
+    val protocol = LocalResearchProtocol.current
+    LaunchedEffect(currentTrial, isPractice) { if (!isPractice) protocol.onTrialChanged(currentTrial) }
     var isCompleted by remember { mutableStateOf(false) }
     var currentScreen by remember { mutableStateOf("Home") }
     var trialStartTime by remember { mutableLongStateOf(0L) }
     var feedbackText by remember { mutableStateOf("") }
 
-    val currentGoal = targetDestinations.getOrElse(currentTrial - 1) { "Settings" }
+    val currentGoal = targetDestinations[(currentTrial - 1) % targetDestinations.size]
 
     fun checkNavigation(navigatedTo: String, goal: String) {
-        val duration = if (trialStartTime > 0) System.currentTimeMillis() - trialStartTime else 0L
+        if (advancing) return
+        val duration = if (trialStartTime > 0) android.os.SystemClock.elapsedRealtime() - trialStartTime else 0L
         val success = navigatedTo == goal
 
         feedbackText = if (success) "✓ Goal reached ($currentGoal)!" else "Navigated to $navigatedTo. Keep searching."
@@ -60,12 +64,13 @@ fun NavigationTaskActivityScreen(
         }
 
         if (success) {
-            MainScope().launch {
-                delay(900)
+            advancing = true
+            transitionScope.launch {
+                if (currentTrial < totalTrials) delay(220)
                 if (currentTrial < totalTrials) {
                     currentTrial++
                     currentScreen = "Home"
-                    feedbackText = "Goal: Open '${targetDestinations.getOrElse(currentTrial - 1) { "Settings" }}'"
+                    feedbackText = "Goal: Open '${targetDestinations[(currentTrial - 1) % targetDestinations.size]}'"
                 } else {
                     isCompleted = true
                 }
@@ -75,15 +80,20 @@ fun NavigationTaskActivityScreen(
 
     LaunchedEffect(currentTrial, isPractice) {
         if (!isPractice) {
-            trialStartTime = System.currentTimeMillis()
+            trialStartTime = android.os.SystemClock.elapsedRealtime()
             currentScreen = "Home"
             feedbackText = "Goal: Open '$currentGoal'"
         }
     }
 
-    AdaptIQScreenContainer(scrollable = false) {
+    if (!isPractice && isCompleted) {
+        LaunchedEffect(Unit) { onActivityCompleted() }
+        return
+    }
+
+    AdaptIQScreenContainer(scrollable = true) {
         AdaptIQSectionHeader(
-            title = "Activity 11 of 13: Navigation Task",
+            title = "Navigation Task",
             subtitle = "Navigate through the simulated app interface to reach the target screen."
         )
 
@@ -126,7 +136,7 @@ fun NavigationTaskActivityScreen(
             AdaptIQSurfaceCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .heightIn(min = 230.dp),
                 containerColor = SurfaceElevatedVariant,
                 borderColor = BorderSubtle
             ) {
@@ -155,28 +165,23 @@ fun NavigationTaskActivityScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    if (currentScreen == "Home") {
-                        AdaptIQSecondaryButton(
-                            text = "Open Settings",
-                            onClick = { currentScreen = "Settings"; checkNavigation("Settings", currentGoal) }
-                        )
-                        AdaptIQSecondaryButton(
-                            text = "Open Help",
-                            onClick = { currentScreen = "Help"; checkNavigation("Help", currentGoal) }
-                        )
-                        AdaptIQSecondaryButton(
-                            text = "Open Messages",
-                            onClick = { currentScreen = "Messages"; checkNavigation("Messages", currentGoal) }
-                        )
-                        AdaptIQSecondaryButton(
-                            text = "Open Profile",
-                            onClick = { currentScreen = "Profile"; checkNavigation("Profile", currentGoal) }
-                        )
-                    } else {
-                        AdaptIQPrimaryButton(
-                            text = "← Back to Home",
-                            onClick = { currentScreen = "Home" }
-                        )
+                    val sections = mapOf("Account" to listOf("Profile", "Settings"),
+                        "Support" to listOf("Help", "Contact"))
+                    val choices = if (currentScreen == "Home") sections.keys.toList()
+                        else sections[currentScreen].orEmpty()
+                    choices.forEach { destination ->
+                        AdaptIQSecondaryButton(destination, onClick = {
+                            currentScreen = destination
+                            if (destination in sections) {
+                                if (!isPractice) onLogEvent("navigate_to_$currentGoal", "open_section", "step",
+                                    currentTrial, android.os.SystemClock.elapsedRealtime() - trialStartTime, "section=$destination")
+                            } else checkNavigation(destination, currentGoal)
+                        }, modifier = Modifier.fillMaxWidth(), enabled = !advancing)
+                    }
+                    if (currentScreen != "Home") {
+                        AdaptIQOutlinedButton("Back one screen", {
+                            currentScreen = sections.entries.firstOrNull { currentScreen in it.value }?.key ?: "Home"
+                        }, enabled = !advancing)
                     }
                 }
             }
@@ -214,12 +219,9 @@ fun NavigationTaskActivityScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            AdaptIQPrimaryButton(
-                text = "Continue to Next Activity",
-                onClick = onActivityCompleted
-            )
+            Text("Practice complete. Choose Start recorded trial above to continue.")
         }
 
         AdaptIQOutlinedButton(

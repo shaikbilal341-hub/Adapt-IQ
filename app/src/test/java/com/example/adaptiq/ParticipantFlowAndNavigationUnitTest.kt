@@ -13,54 +13,10 @@ class ParticipantFlowAndNavigationUnitTest {
     // =========================================================================
 
     @Test
-    fun testPrivacyAndStudyInformationNavigationIsolation() {
-        // Verification: Tapping Privacy & Study Information opens PRIVACY_INFO screen
-        // and does NOT set consent, start a session, or navigate to dashboard
-        var currentScreen = Screen.WELCOME
-        var consentAccepted = false
-        var isSessionActive = false
-
-        // Simulate onViewPrivacy action
-        val onViewPrivacy = {
-            currentScreen = Screen.PRIVACY_INFO
-        }
-        onViewPrivacy()
-
-        assertEquals(Screen.PRIVACY_INFO, currentScreen)
-        assertFalse("Privacy view must never alter consent state", consentAccepted)
-        assertFalse("Privacy view must never start a research session", isSessionActive)
-
-        // Simulate Back action from Privacy screen
-        val onPrivacyBack = {
-            currentScreen = if (consentAccepted) Screen.AVAILABLE_ACTIONS else Screen.WELCOME
-        }
-        onPrivacyBack()
-
-        assertEquals("Back from privacy must return to Welcome when consent not yet granted", Screen.WELCOME, currentScreen)
-    }
-
-    @Test
-    fun testGetStartedNavigationRoutingWithAndWithoutConsent() {
-        // Scenario 1: First-time participant (consent NOT granted)
-        var consentAccepted = false
-        var currentScreen = Screen.WELCOME
-
-        fun handleGetStarted() {
-            currentScreen = if (consentAccepted) Screen.HOME else Screen.CONSENT
-        }
-
-        handleGetStarted()
-        assertEquals("First time participant must be routed to CONSENT screen", Screen.CONSENT, currentScreen)
-
-        // Participant confirms consent
-        consentAccepted = true
-        currentScreen = Screen.HOME
-        assertEquals(Screen.HOME, currentScreen)
-
-        // Scenario 2: Subsequent app launch or recreation with consent already granted
-        currentScreen = Screen.WELCOME
-        handleGetStarted()
-        assertEquals("Consented participant must proceed directly to HOME dashboard", Screen.HOME, currentScreen)
+    fun freshLaunchRequiresDetailsAndConsentEvenIfAnOldFlagExists() {
+        assertEquals(Screen.DEMOGRAPHICS, participantEntry(hasSession = false, consent = true))
+        assertEquals(Screen.DEMOGRAPHICS, participantEntry(hasSession = true, consent = false))
+        assertEquals(Screen.CONDUCT_SESSION, participantEntry(hasSession = true, consent = true))
     }
 
     @Test
@@ -105,7 +61,7 @@ class ParticipantFlowAndNavigationUnitTest {
         onReturnToDashboard()
 
         assertEquals("Completing session must return to Main Dashboard", Screen.HOME, currentScreen)
-        assertNotEquals("Completing session must never return to Welcome screen", Screen.WELCOME, currentScreen)
+        assertNotEquals("Completing session must never return to Welcome screen", Screen.DEMOGRAPHICS, currentScreen)
     }
 
     // =========================================================================
@@ -279,7 +235,7 @@ class ParticipantFlowAndNavigationUnitTest {
             endTime = 1717940500000L,
             orientation = "portrait",
             deviceModel = "Pixel 8",
-            status = "COMPLETED"
+            status = "COMPLETED", path = null, sensors = null, nextBatch = 0
         )
         assertEquals("COMPLETED", completedSession.status)
 

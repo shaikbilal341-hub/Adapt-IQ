@@ -33,6 +33,15 @@ import android.opengl.GLUtils
  */
 class Runner3DTextureManager {
 
+    var floorTextureId = 0
+        private set
+    private val signTextures = IntArray(3)
+    fun signFor(type: com.example.adaptiq.ui.screens.RunnerObstacleType) = signTextures[type.ordinal]
+
+    var packTextureId = 0
+        private set
+    var valleyTextureId = 0
+        private set
     var roadTextureId = 0
         private set
     var pillarTextureId = 0
@@ -59,12 +68,30 @@ class Runner3DTextureManager {
         private set
     var fireTextureId = 0
         private set
+    var shadowTextureId = 0
+        private set
     var whiteTextureId = 0
         private set
 
-    fun initTextures() {
+    fun initTextures(resources: android.content.res.Resources) {
+        val options = android.graphics.BitmapFactory.Options().apply { inScaled = false }
+        fun asset(id: Int): Int = uploadBitmap(android.graphics.BitmapFactory.decodeResource(resources, id, options))
         whiteTextureId = createSolidTexture(Color.WHITE)
-        roadTextureId = uploadBitmap(createRoadBitmap())
+        val shadow = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(32f, 32f, 31f,
+                intArrayOf(0x990F1826.toInt(), 0x6519212D, 0x0019212D),
+                floatArrayOf(0f, .46f, 1f), Shader.TileMode.CLAMP)
+        }
+        Canvas(shadow).drawCircle(32f, 32f, 31f, shadowPaint)
+        shadowTextureId = uploadBitmap(shadow)
+        floorTextureId = uploadBitmap(createForestFloor())
+        valleyTextureId = asset(com.example.adaptiq.R.drawable.canopy_valley)
+        roadTextureId = asset(com.example.adaptiq.R.drawable.canopy_stone)
+        packTextureId = uploadBitmap(createFieldPack())
+        for (type in com.example.adaptiq.ui.screens.RunnerObstacleType.entries) {
+            signTextures[type.ordinal] = uploadBitmap(createWarningSign(type))
+        }
         pillarTextureId = uploadBitmap(createPillarBitmap())
         jacketBackTextureId = uploadBitmap(createJacketBackBitmap())
         hairTextureId = uploadBitmap(createHairBitmap())
@@ -85,12 +112,13 @@ class Runner3DTextureManager {
         val texId = textures[0]
 
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
 
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+        GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
         bitmap.recycle()
         return texId
     }
@@ -103,74 +131,71 @@ class Runner3DTextureManager {
     }
 
     // 1. Weathered Stone Highway with Carved Gold Runes & Emerald Moss
-    private fun createRoadBitmap(): Bitmap {
-        val size = 512
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        // Ancient Sandstone Flagstone Base
-        paint.color = Color.rgb(148, 136, 120)
-        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
-
-        // Flagstone tile mortar grid
-        val tileRows = 4
-        val tileCols = 3
-        val rh = size.toFloat() / tileRows
-        val cw = size.toFloat() / tileCols
-
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 6f
-        paint.color = Color.rgb(65, 58, 48)
-
-        for (r in 0..tileRows) {
-            canvas.drawLine(0f, r * rh, size.toFloat(), r * rh, paint)
+    private fun createForestFloor(): Bitmap {
+        val bitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.rgb(68, 87, 63))
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+        val random = java.util.Random(88L)
+        val moss = intArrayOf(Color.rgb(75, 93, 65), Color.rgb(63, 82, 59), Color.rgb(81, 91, 66))
+        repeat(650) {
+            val x = random.nextFloat()*128
+            val y = random.nextFloat()*128
+            ink.color = moss[random.nextInt(moss.size)]
+            canvas.drawOval(x,y,x+2f+random.nextFloat()*6f,y+1f+random.nextFloat()*3f,ink)
         }
-        for (c in 0..tileCols) {
-            for (r in 0 until tileRows) {
-                val offset = if (r % 2 == 1) cw * 0.5f else 0f
-                val x = (c * cw + offset) % size
-                canvas.drawLine(x, r * rh, x, (r + 1) * rh, paint)
-            }
-        }
-
-        // Stone texture specks & aged chisel fissures
-        paint.style = Paint.Style.FILL
-        val rnd = java.util.Random(42)
-        for (i in 0..800) {
-            val sx = rnd.nextFloat() * size
-            val sy = rnd.nextFloat() * size
-            val sr = 1.5f + rnd.nextFloat() * 3.5f
-            paint.color = if (rnd.nextBoolean()) Color.argb(55, 230, 222, 205) else Color.argb(65, 45, 40, 32)
-            canvas.drawCircle(sx, sy, sr, paint)
-        }
-
-        // Emerald Moss Creepers along stone grooves
-        paint.color = Color.argb(175, 42, 85, 38)
-        for (i in 0..60) {
-            val mx = rnd.nextFloat() * size
-            val my = rnd.nextFloat() * size
-            canvas.drawCircle(mx, my, 5f + rnd.nextFloat() * 12f, paint)
-        }
-
-        // Glowing Golden Inlay Rune Border Strips (Lane Margins)
-        paint.color = Color.rgb(240, 185, 45)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 5f
-        canvas.drawLine(24f, 0f, 24f, size.toFloat(), paint)
-        canvas.drawLine(size - 24f, 0f, size - 24f, size.toFloat(), paint)
-
-        // Ancient Carved Rune Sigils along borders
-        paint.style = Paint.Style.FILL
-        for (y in 24 until size step 48) {
-            canvas.drawRect(16f, y.toFloat(), 32f, (y + 20).toFloat(), paint)
-            canvas.drawRect((size - 32).toFloat(), y.toFloat(), (size - 16).toFloat(), (y + 20).toFloat(), paint)
-        }
-
-        return bmp
+        return bitmap
     }
 
-    // 2. Mayan Pillar Bas-Relief Carving Texture
+    private fun createWarningSign(type: com.example.adaptiq.ui.screens.RunnerObstacleType): Bitmap {
+        val bitmap = Bitmap.createBitmap(128,64,Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+        canvas.drawColor(Color.rgb(32,48,51))
+        ink.color = when(type) {
+            com.example.adaptiq.ui.screens.RunnerObstacleType.JUMP_HURDLE -> Color.rgb(255,206,126)
+            com.example.adaptiq.ui.screens.RunnerObstacleType.SLIDE_ARCH -> Color.rgb(128,223,215)
+            com.example.adaptiq.ui.screens.RunnerObstacleType.DODGE_ROADBLOCK -> Color.rgb(255,164,127)
+        }
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = 3f
+        canvas.drawRoundRect(3f,3f,125f,61f,7f,7f,ink)
+        ink.strokeWidth = 7f
+        ink.strokeCap = Paint.Cap.ROUND
+        val mark = Path()
+        if (type == com.example.adaptiq.ui.screens.RunnerObstacleType.DODGE_ROADBLOCK) {
+            canvas.drawLine(27f,32f,101f,32f,ink)
+            mark.moveTo(41f,19f); mark.lineTo(27f,32f); mark.lineTo(41f,45f)
+            mark.moveTo(87f,19f); mark.lineTo(101f,32f); mark.lineTo(87f,45f)
+        } else {
+            val up = type == com.example.adaptiq.ui.screens.RunnerObstacleType.JUMP_HURDLE
+            val tip = if (up) 15f else 49f
+            canvas.drawLine(64f,15f,64f,49f,ink)
+            mark.moveTo(43f,32f); mark.lineTo(64f,tip); mark.lineTo(85f,32f)
+        }
+        canvas.drawPath(mark,ink)
+        return bitmap
+    }
+
+    private fun createFieldPack(): Bitmap {
+        val bitmap = Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG)
+        canvas.drawColor(Color.rgb(48,91,88))
+        ink.color = Color.rgb(36,64,60)
+        canvas.drawRoundRect(9f,53f,119f,119f,11f,11f,ink)
+        ink.color = Color.rgb(76,106,94)
+        canvas.drawRoundRect(12f,55f,116f,113f,10f,10f,ink)
+        ink.color = Color.rgb(200,169,112)
+        canvas.drawLine(17f,65f,111f,65f,ink)
+        ink.color = Color.rgb(230,198,137)
+        canvas.drawCircle(64f,32f,12f,ink)
+        ink.color = Color.rgb(40,69,68)
+        val crest = Path().apply { moveTo(55f,36f); lineTo(63f,22f); lineTo(74f,36f); close() }
+        canvas.drawPath(crest,ink)
+        return bitmap
+    }
+
     private fun createPillarBitmap(): Bitmap {
         val size = 256
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -580,6 +605,7 @@ class Runner3DTextureManager {
         val canvas = Canvas(bmp)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+        canvas.drawColor(Color.rgb(209, 151, 49))
         // Brilliant Burnished Gold Base
         paint.shader = RadialGradient(64f, 64f, 60f, Color.rgb(255, 235, 120), Color.rgb(205, 145, 25), Shader.TileMode.CLAMP)
         canvas.drawCircle(64f, 64f, 60f, paint)

@@ -15,6 +15,9 @@ import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Path
 import java.util.concurrent.TimeUnit
+import retrofit2.http.*
+import okhttp3.ResponseBody
+import retrofit2.Call
 
 data class AdminLoginRequest(
     @SerializedName("email") val email: String,
@@ -23,11 +26,13 @@ data class AdminLoginRequest(
 
 data class AdminLoginResponse(
     @SerializedName("token") val token: String,
+    val refreshToken: String?,
     @SerializedName("role") val role: String,
     @SerializedName("email") val email: String
 )
 
 data class AdminSessionDto(
+    val experimentId: String?, val ageYears: Int?, val participantCategory: String?,
     @SerializedName("sessionId") val sessionId: String,
     @SerializedName("testId") val testId: String,
     @SerializedName("startTime") val startTime: String,
@@ -84,7 +89,43 @@ data class SessionDetailDto(
     @SerializedName("sensorSamples") val sensorSamples: List<SensorSampleDetailDto>
 )
 
+data class RefreshResponse(val token: String)
+data class Distribution(val label: String, val count: Long)
+data class RecentSession(val testId: String, val startTime: String, val status: String)
+data class Receipt(val sessionId: String, val receivedAt: String, val batchIndex: Int)
+data class SampleQuality(val missing: Long, val gaps: Long, val repeated: Long, val invalid: Long, val expected: Long)
+data class Dashboard(
+    val quality: SampleQuality?, val uploadTrend: List<Distribution>?, val activityCompletions: List<Distribution>?,
+    val participants: Long, val sessions: Long, val completed: Long, val events: Long, val samples: Long,
+    val incompleteMetadata: Long, val experiments: List<Distribution>, val devices: List<Distribution>,
+    val categories: List<Distribution>, val daily: List<Distribution>, val activities: List<Distribution>,
+    val recent: List<RecentSession>, val uploads: List<Receipt>, val checkedAt: String
+)
+data class DatasetPreview(val columns: List<String>, val rows: List<List<String>>, val hasMore: Boolean)
 interface AdminApi {
+    @GET("api/v1/admin/dashboard")
+    suspend fun dashboard(@Header("Authorization") token: String): Response<Dashboard>
+    @Streaming @GET("api/v1/admin/datasets/export.csv")
+    suspend fun csv(@Header("Authorization") token: String, @QueryMap filters: Map<String, String>): Response<ResponseBody>
+    @GET("api/v1/admin/datasets/preview")
+    suspend fun preview(@Header("Authorization") token: String, @QueryMap filters: Map<String, String>): Response<DatasetPreview>
+    @POST("api/v1/auth/refresh")
+    fun refresh(@Body request: Map<String, String>): Call<RefreshResponse>
+    @POST("api/v1/auth/logout")
+    suspend fun logout(@Body request: Map<String, String>): Response<Void>
+    @PUT("api/v1/experiments/{id}")
+    suspend fun editExperiment(@Header("Authorization") token: String, @Path("id") id: String, @Body config: Map<String, @JvmSuppressWildcards Any>): Response<Void>
+    @POST("api/v1/experiments/{id}/duplicate")
+    suspend fun duplicate(@Header("Authorization") token: String, @Path("id") id: String): Response<JsonObject>
+    @POST("api/v1/experiments/{id}/assignments")
+    suspend fun assign(@Header("Authorization") token: String, @Path("id") id: String, @Body participant: Map<String,String>): Response<JsonObject>
+    @POST("api/v1/admin/participants/{id}/withdraw")
+    suspend fun withdraw(@Header("Authorization") token: String, @Path("id") id: String): Response<Void>
+    @DELETE("api/v1/admin/participants/{id}")
+    suspend fun erase(@Header("Authorization") token: String, @Path("id") id: String): Response<Void>
+    @GET("api/v1/admin/participants/{id}")
+    suspend fun profile(@Header("Authorization") token: String, @Path("id") id: String): Response<JsonObject>
+
     @POST("api/v1/experiments")
     suspend fun createExperiment(@Header("Authorization") token: String, @Body config: Map<String, @JvmSuppressWildcards Any>): Response<JsonObject>
 
@@ -138,6 +179,10 @@ fun validateProductionEndpoint(url: String): String {
 }
 
 object AdminApiClient {
+    private var auth: AdminAuthManager? = null
+    private val refreshLock = Any()
+    fun attach(manager: AdminAuthManager) { auth = manager }
+
     @Volatile
     var baseUrl: String = if (BuildConfig.IS_RELEASE) {
         validateProductionEndpoint(BuildConfig.PROD_URL)
@@ -151,8 +196,11 @@ object AdminApiClient {
             if (BuildConfig.IS_RELEASE) {
                 validateProductionEndpoint(normalized)
             }
+            val parsed = java.net.URI(normalized)
+            require(!parsed.host.isNullOrBlank() && parsed.rawUserInfo == null && parsed.rawQuery == null && parsed.rawFragment == null && parsed.path in setOf("", "/")) { "Enter the full server address shown in PowerShell." }
+            val replacement = createApi(normalized)
             field = normalized
-            _api = createApi(normalized)
+            _api = replacement
         }
 
     private var _api: AdminApi = createApi(baseUrl)
@@ -166,12 +214,42 @@ object AdminApiClient {
 
     private fun createApi(url: String): AdminApi {
         val logging = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
+            level = HttpLoggingInterceptor.Level.NONE
         }
         val okHttpClient = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val originalToken = request.header("Authorization")
+                val store = auth
+                if (originalToken == null || store == null) return@addInterceptor chain.proceed(request)
+                if (store.getServerUrl().trimEnd('/') != url.trimEnd('/') || store.getToken() == null)
+                    throw java.io.IOException("Sign in to the selected server.")
+                val access = store.getToken()
+                val sent = request.newBuilder().header("Authorization", "Bearer $access").build()
+                val response = chain.proceed(sent)
+                if (response.code != 401) return@addInterceptor response
+                val updated = synchronized(refreshLock) {
+                    if (store.getServerUrl().trimEnd('/') != url.trimEnd('/')) return@synchronized null
+                    if (store.getToken() != access) return@synchronized store.getToken()
+                    val credential = store.getRefreshToken()
+                    if (credential == null) { store.clearToken(); return@synchronized null }
+                    val renewed = try {
+                        Retrofit.Builder().baseUrl(url)
+                            .client(OkHttpClient.Builder().followRedirects(false).build())
+                            .addConverterFactory(GsonConverterFactory.create()).build()
+                            .create(AdminApi::class.java).refresh(mapOf("refreshToken" to credential)).execute()
+                    } catch (_: java.io.IOException) { return@synchronized null }
+                    if (renewed.code() in listOf(401, 403)) store.clearToken()
+                    renewed.body()?.token?.takeIf { store.getRefreshToken() == credential }?.also { store.updateToken(it) }
+                }
+                if (updated == null) return@addInterceptor response
+                response.close()
+                chain.proceed(request.newBuilder().header("Authorization", "Bearer $updated").build())
+            }
             .addInterceptor(logging)
             .build()
 

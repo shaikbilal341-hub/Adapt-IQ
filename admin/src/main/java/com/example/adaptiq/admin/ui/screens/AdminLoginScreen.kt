@@ -26,7 +26,7 @@ import kotlinx.coroutines.withContext
 fun AdminLoginScreen(
     initialServerUrl: String = AdminApiClient.baseUrl,
     onSaveServerUrl: (String) -> Unit = {},
-    onLoginSuccess: (String) -> Unit
+    onLoginSuccess: (String, String?) -> Unit
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -56,14 +56,14 @@ fun AdminLoginScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "Adapt-IQ Admin",
+                text = "AdaptIQ Research",
                 style = MaterialTheme.typography.headlineLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Authorized Student Researcher Portal",
+                text = "Sign in to your research console",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -82,14 +82,8 @@ fun AdminLoginScreen(
                         value = serverUrl,
                         onValueChange = {
                             serverUrl = it
-                            try {
-                                AdminApiClient.setServerUrl(it)
-                                onSaveServerUrl(it)
-                                connectionStatusMessage = null
-                                errorMessage = null
-                            } catch (e: Exception) {
-                                errorMessage = e.message
-                            }
+                            connectionStatusMessage = null
+                            errorMessage = null
                         },
                         label = { Text("Backend Server URL") },
                         singleLine = true,
@@ -251,9 +245,9 @@ fun AdminLoginScreen(
                                     }
                                     isLoading = false
                                     if (response.isSuccessful && response.body() != null) {
-                                        onLoginSuccess(response.body()!!.token)
+                                        response.body()!!.let { onLoginSuccess(it.token, it.refreshToken) }
                                     } else {
-                                        errorMessage = "Invalid credentials or unauthorized"
+                                        errorMessage = "Sign-in failed (HTTP ${response.code()})"
                                     }
                                 } catch (e: Exception) {
                                     isLoading = false
@@ -267,7 +261,7 @@ fun AdminLoginScreen(
                         if (isLoading) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
                         } else {
-                            Text("Secure Researcher Login", fontWeight = FontWeight.Bold)
+                            Text("Sign in", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
